@@ -2,7 +2,6 @@
   --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.5 4.5 4.5 4.5-4.5' fill='none' stroke='%23c7d6df' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 main select,
-.workshop select,
 .inch-picker {
   appearance: none;
   background-image: var(--select-arrow);
@@ -11,12 +10,7 @@ main select,
   background-position: right 14px center;
   padding-right: 38px;
 }
-.workshop select {
-  padding-block: 8px;
-  padding-left: 12px;
-}
-.inline-fields select,
-.workshop .measure select {
+.inline-fields select {
   background-position: right 10px center;
   padding-inline: 7px 29px;
 }
@@ -61,8 +55,7 @@ main select,
   outline-offset: 1px;
 }
 /* Only the arrow area opens the native menu. The full number stays editable. */
-.inch-picker select,
-.workshop .inch-picker select {
+.inch-picker select {
   position: absolute;
   inset: 0;
   min-width: 0;
@@ -73,8 +66,7 @@ main select,
   padding: 0;
 }
 @media (forced-colors: active) {
-  main select,
-  .workshop select {
+  main select {
     appearance: auto;
     background-image: none;
   }

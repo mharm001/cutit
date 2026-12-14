@@ -1,6 +1,7 @@
-import { passes, stripPack } from "../src/cut-plan.js";
+import { passes } from "../src/cut-plan.js";
 import { EPS, inchSteps } from "../src/shop-measure.js";
-import { materialKey } from "./stock.js";
+import { fitsScrap, materialKey, packStock } from "./stock.js";
+import { scraps } from "./inventory.js";
 import { measure, onMark, repeats, tape, units } from "./layout.js";
 
 const node = (tag, text) => {
@@ -40,12 +41,12 @@ export function showOnSheet(number, code, link) {
   target.scrollIntoView({ block: "start" });
 }
 
-// Stock stays landscape with the grain along the long edge. The optimizer
+// Grain stays horizontal even on portrait offcuts. The optimizer
 // returns coordinates in strip order, so transpose the cross-first result.
 function sheetMap(sheet, number, title) {
   const { rawW, rawH, edgeTrim: e, crossFirst: turn } = sheet;
   const image = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  image.setAttribute("viewBox", "-6 -4 104 54");
+  image.setAttribute("viewBox", "-6 -4 " + (rawW + 8) + " " + (rawH + 6));
   image.setAttribute("role", "img");
   image.setAttribute(
     "aria-label",
@@ -246,7 +247,8 @@ function stripDrawing(sheet, strip, id) {
   return bar;
 }
 
-function sheetPage(sheet, number, count, copies, scopeLabel) {
+function sheetPage(sheet, number, count, scopeLabel) {
+  const { copies } = sheet;
   const page = node("article");
   page.className = "sheet-page";
   page.id = "sheet-" + number;
@@ -257,6 +259,7 @@ function sheetPage(sheet, number, count, copies, scopeLabel) {
     " of " +
     count +
     " · " +
+    (sheet.isScrap ? "Offcut S" + sheet.scrapId + " · " : "") +
     measure(sheet.stock) +
     " stock" +
     (Math.abs(sheet.nominal - sheet.stock) > EPS
@@ -281,7 +284,8 @@ function sheetPage(sheet, number, count, copies, scopeLabel) {
   );
   const overview = node("div");
   overview.className = "sheet-overview";
-  if (sheet.strips.length <= 3) overview.classList.add("wide-map");
+  if (sheet.strips.length <= 3 && sheet.rawW >= sheet.rawH * 1.5)
+    overview.classList.add("wide-map");
   const map = node("div");
   map.className = "map-window";
   map.tabIndex = 0;
@@ -311,6 +315,7 @@ function sheetPage(sheet, number, count, copies, scopeLabel) {
         " · grain → · " +
         measure(sheet.kerf) +
         " kerf" +
+        (sheet.squared ? " · already square, no edge trim" : "") +
         (units === "in" && inchSteps.includes(sheet.precision)
           ? " · Tape ≈\u00a0nearest\u00a01/" + sheet.precision + "″"
           : ""),
@@ -473,13 +478,19 @@ export function sheetPlans(
         : "Sheet layouts unavailable until every cabinet fits.",
     );
   const parts = groups.flat();
+  const available = document.getElementById("useScraps").checked ? scraps : [];
   // Bound packing time for large batch jobs by repeating the complete set.
   const copies =
     parts.reduce((n, p) => n + p.qty, 0) * repeats > 2000 ? repeats : 1;
   const byStock = new Map();
   for (const p of parts) {
     const { along: crossDim, across: ripDim } = p;
-    if (ripDim > 48 - 2 * edgeTrim + EPS || crossDim > 96 - 2 * edgeTrim + EPS)
+    const key = materialKey(p);
+    if (
+      (ripDim > 48 - 2 * edgeTrim + EPS ||
+        crossDim > 96 - 2 * edgeTrim + EPS) &&
+      !available.some((s) => fitsScrap(s, p, edgeTrim))
+    )
       return issue(
         "Sheet layout unavailable. " +
           p.code +
@@ -489,9 +500,8 @@ export function sheetPlans(
           measure(crossDim) +
           " × " +
           measure(ripDim) +
-          ") exceeds the usable sheet along or across the grain. Check dimensions and edge trim.",
+          ") exceeds the usable sheet along or across the grain. Check dimensions and trim or add a matching offcut.",
       );
-    const key = materialKey(p);
     if (!byStock.has(key))
       byStock.set(key, {
         stock: p.t,
@@ -518,35 +528,42 @@ export function sheetPlans(
       });
   }
   const sheets = [];
-  for (const batch of byStock.values()) {
+  for (const [key, batch] of byStock) {
     const { stock, nominal, estimate, panels } = batch;
-    const plan = stripPack(panels, 96, 48, kerf, [], edgeTrim);
+    const plan = packStock(panels, key, available, kerf, edgeTrim, copies);
     if (!plan)
       return issue(
-        "No layout fits this stock. Check panel sizes and edge trim.",
+        "Not enough matching offcuts for every oversized piece. Add more stock of the right size or reduce the quantity.",
       );
-    batch.qty = plan.length * copies;
+    batch.qty = plan.reduce((n, s) => n + (s.isScrap ? 0 : s.copies), 0);
     for (const sheet of plan)
       sheets.push({ ...sheet, stock, nominal, estimate, precision });
   }
-  const sheetCount = sheets.length * copies;
-  const cutCount = sheets.reduce((n, s) => n + s.cuts, 0) * copies;
+  const used = sheets.filter((s) => s.isScrap);
+  const sheetCount = sheets.reduce((n, s) => n + (s.isScrap ? 0 : s.copies), 0);
+  const cutCount = sheets.reduce((n, s) => n + s.cuts * s.copies, 0);
   const pieceCount = parts.reduce((n, p) => n + p.qty, 0) * repeats;
   const totals =
     pieceCount +
     (pieceCount === 1 ? " piece · " : " pieces · ") +
+    (used.length
+      ? used.length + (used.length === 1 ? " offcut · " : " offcuts · ")
+      : "") +
     sheetCount +
     (sheetCount === 1 ? " sheet" : " sheets") +
+    (used.length ? " to buy" : "") +
     " · " +
     cutCount +
     " saw cuts";
   const heading = node("div");
-  heading.append(
-    node("h2", "Sheets to buy"),
-    node("small", units === "mm" ? "2438.4 × 1219.2 mm" : "4 × 8 ft"),
-  );
+  heading.append(node("h2", sheetCount ? "Sheets to buy" : "No sheets to buy"));
+  if (sheetCount)
+    heading.append(
+      node("small", units === "mm" ? "2438.4 × 1219.2 mm" : "4 × 8 ft"),
+    );
   buy.append(node("strong", totals), heading);
   for (const [key, { stock, nominal, estimate, uses, qty }] of byStock) {
+    if (!qty) continue;
     const label = node("label");
     const input = node("input");
     input.type = "checkbox";
@@ -563,13 +580,34 @@ export function sheetPlans(
     }
     buy.append(label);
   }
+  if (used.length) {
+    const list = node("div");
+    list.className = "stock-pick";
+    list.append(node("h2", "From scrap"));
+    for (const s of used)
+      list.append(
+        node(
+          "span",
+          "S" +
+            s.scrapId +
+            " · " +
+            measure(s.rawW) +
+            " × " +
+            measure(s.rawH) +
+            " · " +
+            measure(s.stock) +
+            (s.squared ? " · no edge trim" : "") +
+            (s.estimate ? " · verify thickness" : ""),
+        ),
+      );
+    buy.append(list);
+  }
   host.append(
     node("h2", "Sheet layouts"),
     node(
       "p",
-      (copies > 1
-        ? "Repeat these sheets for each of " + copies + " sets. "
-        : "") + "Dashed lines mark strips. Cut in order, quantity × length.",
+      (copies > 1 ? "Repeat only layouts marked with a copy count. " : "") +
+        "Dashed lines mark strips. Cut in order, quantity × length.",
     ),
   );
   const legend = node("div");
@@ -587,11 +625,11 @@ export function sheetPlans(
   host.append(legend);
   const references = new Map();
   sheets.forEach((sheet, i) => {
-    host.append(sheetPage(sheet, i + 1, sheets.length, copies, scopeLabel));
+    host.append(sheetPage(sheet, i + 1, sheets.length, scopeLabel));
     for (const { label } of sheet.panels) {
       if (!references.has(label)) references.set(label, new Set());
       references.get(label).add(i + 1);
     }
   });
-  return references;
+  return { references, sheets };
 }

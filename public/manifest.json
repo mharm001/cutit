@@ -1,12 +1,12 @@
 {
-  "name": "Plywood Cut Calculator",
+  "name": "CutIt Cabinet Planner",
   "short_name": "CutIt",
-  "description": "Plywood cut optimizer for cabinet construction",
+  "description": "Plan cabinets, drawers and cuts on full sheets or offcuts",
   "start_url": "/cutit/",
   "scope": "/cutit/",
   "display": "standalone",
-  "background_color": "#0a1929",
-  "theme_color": "#0a1929",
+  "background_color": "#101d25",
+  "theme_color": "#101d25",
   "orientation": "any",
   "icons": [
     {

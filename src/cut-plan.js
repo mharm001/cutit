@@ -54,12 +54,13 @@ function better(a,b) {
 
 function packOrder(parts, stockW, stockH, kerf, scraps, crossFirst, edgeTrim) {
   function stock(w,h,extra) {
-    const usableW = w - 2 * edgeTrim;
-    const usableH = h - 2 * edgeTrim;
-    return { rawW:w, rawH:h, edgeTrim, maxW:crossFirst?usableH:usableW, maxH:crossFirst?usableW:usableH,
+    const trim = extra?.squared ? 0 : edgeTrim;
+    const usableW = w - 2 * trim;
+    const usableH = h - 2 * trim;
+    return { rawW:w, rawH:h, edgeTrim:trim, maxW:crossFirst?usableH:usableW, maxH:crossFirst?usableW:usableH,
       crossFirst, usedH:0, strips:[], ...extra };
   }
-  const sheets=scraps.map(s=>stock(s.w,s.h,{isScrap:true,scrapId:s.id,scrapLabel:s.label}));
+  const sheets=scraps.map(s=>stock(s.w,s.h,{isScrap:true,scrapId:s.id,squared:s.squared}));
   const byWidth=new Map();
   for (const part of parts) {
     const {ripDim,crossDim}=part;

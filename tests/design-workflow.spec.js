@@ -1,8 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 test.use({
-  baseURL:
-    process.env.CUTIT_STUDY_URL || "http://127.0.0.1:4189/cutit/planner/",
+  baseURL: process.env.CUTIT_STUDY_URL || "http://127.0.0.1:4189/cutit/",
 });
 
 const stage = (page, name) =>
@@ -446,7 +445,7 @@ test("the shared drawing view labels each edge with its axis and current measure
   }
 });
 
-test("the production calculator links to an offline-capable planner and keeps the old URL working", async ({
+test("one offline planner handles the home page and old bookmarks", async ({
   page,
   context,
   baseURL,
@@ -462,13 +461,13 @@ test("the production calculator links to an offline-capable planner and keeps th
           headers: { "Cache-Control": "no-store" },
         },
       });
-  const root = server?.resolvedUrls.local[0] ?? new URL("../", baseURL).href;
-  const link = page.getByRole("link", { name: /Cabinet planner/ });
+  const root = server?.resolvedUrls.local[0] ?? baseURL;
   try {
     await page.goto(root);
-    await expect(link).toHaveAttribute("href", "/cutit/planner/");
+    await expect(page.locator("#space")).toBeVisible();
+    await expect(page.locator("#files a")).toHaveCount(0);
     await page.goto(root + "studies/cabinet-layout/?old=1#boxes");
-    await expect(page).toHaveURL(/\/planner\/\?old=1#boxes$/);
+    await expect(page).toHaveURL(root + "?old=1#boxes");
     await expect(boxes(page)).toHaveCount(3);
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.waitForFunction(
@@ -501,6 +500,7 @@ test("the production calculator links to an offline-capable planner and keeps th
   expect(missingIcons).toEqual([]);
   // Direct links to a stage have a fragment without a preceding query.
   await page.goto(root + "planner/#review");
+  await expect(page).toHaveURL(root + "#review");
   await page.reload();
   await expect(page.locator("#modelPart option")).toHaveCount(53);
   await stage(page, "Shop");
@@ -508,7 +508,8 @@ test("the production calculator links to an offline-capable planner and keeps th
   await page.locator("#cutScope").selectOption("drawers");
   await expect(page.locator("#sheetPlans rect[data-part]")).toHaveCount(6);
   await page.goto(root);
-  await expect(link).toBeVisible();
+  await expect(page.locator("#space")).toBeVisible();
+  await expect(page.locator("#cutScope")).toHaveValue("drawers");
 });
 
 test("a custom height is fixed, overflow stops the affected cuts, and print from another stage refreshes the checklist", async ({
@@ -2189,6 +2190,8 @@ test("paint swatches keep a single tab stop and preview names before applying a 
   await page.keyboard.press("ArrowDown");
   await expect(button(page, "Olive")).toBeFocused();
   await page.keyboard.press("End");
+  await expect(button(page, "Aubergine")).toBeFocused();
+  await button(page, "Ochre").dispatchEvent("pointerover");
   await expect(page.locator("#paintName")).toHaveText("Aubergine");
   await expect(hex).toHaveValue("#CBB69F");
   await page.keyboard.press("Enter");
@@ -2322,7 +2325,7 @@ test("opening a project from before stock settings preserves implicit quarter-in
   await expect(page.locator("#frontStock")).toBeFocused();
 });
 
-test("a new offline build bypasses cached HTML for both entry points", async ({
+test("an offline update replaces stale calculator HTML and redirects old planner links", async ({
   page,
 }) => {
   test.skip(!!process.env.CUTIT_STUDY_URL, "Needs the local production worker");
@@ -2340,7 +2343,7 @@ test("a new offline build bypasses cached HTML for both entry points", async ({
               "Content-Type": "text/html",
               "Cache-Control": "max-age=600",
             });
-            response.end("<title>Previous build</title>");
+            response.end('<title>Previous build</title><div id="root"></div>');
           });
         },
       },
@@ -2352,21 +2355,28 @@ test("a new offline build bypasses cached HTML for both entry points", async ({
       await page.goto(root + path);
       await expect(page).toHaveTitle("Previous build");
     }
+    await page.goto(root + "planner/#shop");
+    await page.bringToFront();
     old = false;
     await page.evaluate(async () => {
+      const previous = await caches.open("cutit-shell-previous");
+      await previous.put(
+        "/cutit/index.html",
+        new Response(document.documentElement.outerHTML),
+      );
       await navigator.serviceWorker.register("/cutit/sw.js");
-      await navigator.serviceWorker.ready;
     });
-    await page.waitForFunction(
-      () => navigator.serviceWorker.controller !== null,
+    await expect(page).toHaveURL(root + "#shop");
+    await expect(page.locator("#scrapInventory")).toBeVisible();
+    expect(await page.evaluate(() => caches.keys())).not.toContain(
+      "cutit-shell-previous",
     );
   } finally {
     await server.close();
   }
   await page.goto(root);
-  await expect(
-    page.getByRole("link", { name: /Cabinet planner/ }),
-  ).toBeVisible();
+  await expect(page.locator("#space")).toBeVisible();
   await page.goto(root + "planner/#boxes");
+  await expect(page).toHaveURL(root + "#boxes");
   await expect(boxes(page)).toHaveCount(3);
 });

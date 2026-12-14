@@ -22,6 +22,10 @@ main {
   margin: auto;
   padding: 20px clamp(16px, 4vw, 48px) 40px;
 }
+/* A bookmarked step opens with the project and navigation in view. */
+main > section:target {
+  scroll-margin-top: 100vh;
+}
 header,
 .bar,
 .choice,

@@ -1,25 +1,974 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0a1929" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Cabinet planner · CutIt</title>
+    <meta name="theme-color" content="#101d25" />
+    <meta
+      name="description"
+      content="Plan a set of cabinets, size drawer boxes and fronts, and print your cut list."
+    />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="CutIt" />
-    <meta name="description" content="Plywood cut optimizer for cabinet construction" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" sizes="16x16" href="/favicon-16.png" />
+    <link rel="icon" sizes="32x32" href="/favicon-32.png" />
     <link rel="manifest" href="/manifest.json" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <title>CutIt — Plywood Cut Calculator</title>
-    <style>
-      * { margin: 0; padding: 0; box-sizing: border-box; }
-      body { background: #0d1b2a; }
-    </style>
+    <link rel="stylesheet" href="./planner/planner.css" />
+    <link rel="stylesheet" href="./planner/boxes.css" />
+    <link rel="stylesheet" href="./planner/shop.css" />
+    <link rel="stylesheet" href="./planner/review.css" />
+    <link rel="stylesheet" href="./src/inch-fields.css" />
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
+    <main>
+      <header>
+        <img class="brand" src="/icon-192.png" alt="" />
+        <strong>CutIt</strong>
+        <button
+          id="projectMenu"
+          aria-haspopup="dialog"
+          aria-label="Project menu"
+        >
+          Project
+        </button>
+        <small id="saveStatus" role="status"></small>
+        <select id="units" aria-label="Units">
+          <option value="in">Inches</option>
+          <option value="mm">Millimeters</option>
+        </select>
+      </header>
+      <dialog id="files" aria-labelledby="fileHeading">
+        <form method="dialog">
+          <button aria-label="Close project menu">×</button>
+        </form>
+        <h2 id="fileHeading">Project</h2>
+        <label>Project name<input id="projectName" maxlength="80" /></label>
+        <p class="note">
+          One project is saved in this browser. Download a copy to keep your
+          design, offcuts and checked pieces before switching projects.
+        </p>
+        <div class="choice">
+          <button id="exportDesign">Download project</button>
+          <button id="importDesign">Open file</button>
+          <button id="newDesign">New project</button>
+        </div>
+        <input id="fileInput" type="file" accept=".json" hidden />
+        <p role="alert" id="fileError" class="err"></p>
+      </dialog>
+      <dialog
+        id="copyDialog"
+        aria-labelledby="copyTitle"
+        aria-describedby="copyNote"
+      >
+        <h2 id="copyTitle"></h2>
+        <p id="copyNote" class="note">
+          Widths, fronts and drawer settings stay unchanged.
+        </p>
+        <fieldset>
+          <legend>Construction to copy</legend>
+          <label
+            ><input
+              type="checkbox"
+              id="copyFrameBack"
+              aria-label="Cabinet back"
+            />
+            <span><strong>Back</strong><small id="sourceBack"></small></span>
+          </label>
+          <label
+            ><input
+              type="checkbox"
+              id="copyFrameTop"
+              aria-label="Cabinet top"
+            />
+            <span><strong>Top</strong><small id="sourceTop"></small></span>
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>Copy to</legend>
+          <label
+            ><input type="checkbox" id="copyAll" />All other cabinets</label
+          >
+          <div id="copyTargets"></div>
+        </fieldset>
+        <div class="copy-buttons">
+          <button id="cancelCopy">Cancel</button>
+          <button id="confirmCopy" class="next">Copy to selected</button>
+        </div>
+      </dialog>
+      <p hidden id="storageWarning" role="alert" class="err"></p>
+      <nav aria-label="Design stages"></nav>
+      <button
+        id="showPreview"
+        aria-label="Live preview"
+        aria-expanded="false"
+        aria-controls="preview"
+        type="button"
+      >
+        Live preview
+      </button>
+      <aside id="preview" hidden aria-label="Live design preview">
+        <div class="preview-tools">
+          <strong>Live preview</strong
+          ><button id="movePreview" aria-label="Move preview to other side">
+            ⇄</button
+          ><button id="hidePreview" aria-label="Close preview">×</button>
+        </div>
+        <div id="previewDrawing"></div>
+        <div
+          id="previewModes"
+          class="choice"
+          role="group"
+          aria-label="Preview view"
+        ></div>
+        <small id="previewCaption"></small>
+      </aside>
+      <div hidden id="issues" role="status"></div>
+      <section id="space">
+        <h1>Measure the space</h1>
+        <p class="muted">
+          Measure one opening at its narrowest points. Choose where your depth
+          measurement ends.
+        </p>
+        <div class="split">
+          <figure class="sheet">
+            <svg
+              id="spaceDrawing"
+              viewBox="0 0 520 300"
+              role="img"
+              aria-label="Clear opening"
+            ></svg>
+            <figcaption id="spaceCaption"></figcaption>
+          </figure>
+          <div>
+            <div class="space-fields" id="spaceFields"></div>
+            <fieldset class="depth-setting">
+              <legend>Depth measured to</legend>
+              <div class="choice" id="depthModes"></div>
+              <p class="note" id="depthNote"></p>
+            </fieldset>
+            <p class="note">
+              One set fills one opening. Extra sets multiply parts and hardware.
+            </p>
+            <p role="status" id="spaceError"></p>
+            <dl class="details">
+              <div>
+                <dt>Width used by cabinets</dt>
+                <dd id="builtWidth"></dd>
+              </div>
+              <div>
+                <dt>Free at right end</dt>
+                <dd id="freeSpace"></dd>
+              </div>
+              <div>
+                <dt>Cabinets to build</dt>
+                <dd id="caseTotal"></dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
+      <section id="cabinets" hidden>
+        <h1>Size the cabinets</h1>
+        <p class="muted">
+          Select a cabinet in the drawing to set its back and top. Each cabinet
+          has two sides.
+        </p>
+        <div class="split">
+          <figure class="sheet">
+            <div class="measure"><span data-runwidth></span></div>
+            <div class="elev" id="caseDiagram"></div>
+            <div class="bay-tags">
+              <span>Cabinet 1</span><span>Cabinet 2</span><span>Cabinet 3</span>
+            </div>
+            <figcaption id="caseCaption"></figcaption>
+            <div id="frameDrawing">
+              <div id="frameArt"></div>
+              <div id="frameDetails"></div>
+              <div id="frameActions">
+                <button
+                  id="copyFrame"
+                  aria-haspopup="dialog"
+                  aria-controls="copyDialog"
+                >
+                  <svg
+                    viewBox="0 0 20 20"
+                    width="18"
+                    height="18"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    aria-hidden="true"
+                  >
+                    <rect x="7" y="7" width="11" height="11" rx="2" />
+                    <path
+                      d="M4 13a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2"
+                    />
+                  </svg>
+                  Copy configuration
+                </button>
+              </div>
+            </div>
+          </figure>
+          <div>
+            <label class="project-count"
+              >Cabinets per set<select
+                id="caseCount"
+                aria-label="Cabinets per set"
+              ></select
+            ></label>
+            <fieldset>
+              <legend>Tape precision</legend>
+              <div class="choice" id="marks"></div>
+            </fieldset>
+            <fieldset>
+              <legend>Cabinet widths</legend>
+              <div class="choice" id="widthModes"></div>
+              <div id="widthInputs" class="inline-fields" hidden></div>
+            </fieldset>
+            <p class="fit-info" id="widthExplanation" aria-live="polite"></p>
+            <dl class="details">
+              <div>
+                <dt>Space at right end</dt>
+                <dd id="widthRemainder"></dd>
+              </div>
+              <div>
+                <dt>
+                  Cabinet depth
+                  <button id="editDepth" class="box-link">Edit in Space</button>
+                </dt>
+                <dd id="bodyDepth"></dd>
+              </div>
+            </dl>
+            <fieldset id="projectStock">
+              <legend>Plywood for this set</legend>
+              <div class="stock-grid">
+                <span>Part</span><span>Nominal (<span data-unit>in</span>)</span
+                ><span>Actual (<span data-unit>in</span>)</span>
+                <label for="caseStock">Cabinet walls</label>
+                <select
+                  id="caseNominal"
+                  aria-label="Cabinet wall nominal stock"
+                ></select>
+                <input
+                  id="caseStock"
+                  data-stock="Cabinet wall thickness"
+                  value="45/64"
+                />
+                <label for="frontStock">Doors &amp; faces</label>
+                <select
+                  id="frontNominal"
+                  aria-label="Door and drawer face nominal stock"
+                ></select>
+                <input
+                  id="frontStock"
+                  data-stock="Door &amp; drawer face thickness"
+                />
+                <label for="defaultDrawer">Drawer walls</label>
+                <select
+                  id="defaultDrawerNominal"
+                  aria-label="Default drawer wall nominal stock"
+                ></select>
+                <input
+                  id="defaultDrawer"
+                  data-stock="Default drawer side thickness"
+                />
+                <label for="defaultBottom">Drawer bottoms</label>
+                <select
+                  id="defaultBottomNominal"
+                  aria-label="Default drawer bottom nominal stock"
+                ></select>
+                <input
+                  id="defaultBottom"
+                  data-stock="Default drawer bottom panel thickness"
+                />
+              </div>
+              <p class="note">
+                Buy by nominal size. Enter the measured thickness for cuts and
+                grooves. Faces are the decorative panels on drawer boxes.
+              </p>
+              <p class="stock-warning" id="stockNotice"></p>
+              <p class="stock-warning" id="stockOverrides"></p>
+            </fieldset>
+            <div class="section-rule">
+              <div class="frame-heading">
+                <h2 id="frameHeading" tabindex="-1"></h2>
+                <div>
+                  <button id="prevFrame" aria-label="Previous cabinet">
+                    ←
+                  </button>
+                  <button id="nextFrame" aria-label="Next cabinet">→</button>
+                </div>
+              </div>
+              <fieldset class="back-controls">
+                <legend>Cabinet back</legend>
+                <div class="choice" id="backChoices">
+                  <button data-back="none">
+                    <i aria-hidden="true"></i>No back
+                  </button>
+                  <button data-back="rails">
+                    <i aria-hidden="true"></i>Back stringers
+                  </button>
+                  <button data-back="full">
+                    <i aria-hidden="true"></i>Full back
+                  </button>
+                </div>
+                <div class="box-fields" id="backFields">
+                  <label
+                    ><span
+                      >Back stringer width (<span data-unit>in</span>)</span
+                    >
+                    <input id="backWidth"
+                  /></label>
+                  <label id="backStockLabel"
+                    >Nominal back stock<select id="backNominal"></select
+                  ></label>
+                  <label
+                    ><span>Back thickness (<span data-unit>in</span>)</span>
+                    <input id="frameThickness"
+                  /></label>
+                  <label
+                    >Panel fit<select id="backType">
+                      <option value="auto">Auto · applied</option>
+                      <option value="applied">Applied</option>
+                      <option value="inset">Recessed</option>
+                    </select></label
+                  >
+                  <label
+                    ><span
+                      >Recess from rear edge (<span data-unit>in</span>)</span
+                    >
+                    <input id="setback"
+                  /></label>
+                  <label
+                    >Back height<select id="coverage">
+                      <option value="full">Full height</option>
+                      <option value="short">Less half a kerf</option>
+                    </select></label
+                  >
+                </div>
+                <p id="frameNote" class="note"></p>
+                <div class="back-actions">
+                  <button id="applyBack" class="box-link">
+                    Use this back on all cabinets
+                  </button>
+                  <div id="frameResult" hidden>
+                    <span role="status" id="backStatus"></span>
+                    <button id="undoBack" class="box-link">Undo</button>
+                  </div>
+                </div>
+              </fieldset>
+              <div class="box-fields top-controls">
+                <label
+                  >Cabinet top<select id="topType">
+                    <option value="rails">Top stringers</option>
+                    <option value="panel">Full top</option>
+                  </select></label
+                >
+                <label
+                  ><span>Top stringer width (<span data-unit>in</span>)</span>
+                  <input id="topWidth"
+                /></label>
+              </div>
+              <dl class="details" id="caseOpenings"></dl>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="fronts" hidden>
+        <h1>Lay out the fronts</h1>
+        <p class="muted">
+          Select a cabinet to set its front layout and check the finished gaps.
+        </p>
+        <div class="split front-split">
+          <figure class="sheet">
+            <div class="measure"><span data-runwidth></span></div>
+            <div
+              class="elev front"
+              id="frontDiagram"
+              aria-label="Select a cabinet"
+            ></div>
+            <div class="bay-tags">
+              <span>Cabinet 1</span><span>Cabinet 2</span><span>Cabinet 3</span>
+            </div>
+            <figcaption id="frontCaption"></figcaption>
+          </figure>
+          <div>
+            <div class="heading-line">
+              <h2 id="cabHeading"></h2>
+              <div id="copyCab"></div>
+            </div>
+            <div
+              class="choice"
+              role="group"
+              aria-label="Front type"
+              id="types"
+            ></div>
+            <fieldset id="frontStyle">
+              <legend>Drawer fronts</legend>
+              <div class="choice" id="frontFaceOptions"></div>
+            </fieldset>
+            <p class="note" id="frontStockInfo"></p>
+            <div id="countField">
+              <label for="drawerCount" class="label">Drawer count</label
+              ><select id="drawerCount" aria-describedby="countFit"></select>
+              <p id="countFit" class="note" aria-live="polite" hidden></p>
+            </div>
+            <fieldset id="heightSettings" class="section-rule">
+              <legend>Drawer heights</legend>
+              <div class="choice" id="heightModes"></div>
+              <div id="customPanel" hidden>
+                <p class="note">
+                  Enter finished heights. Leave a row on Auto to take the
+                  remaining space.
+                </p>
+                <div class="inline-fields" id="heightInputs"></div>
+              </div>
+              <p class="note" id="sizingResult" aria-live="polite"></p>
+            </fieldset>
+            <details class="shop-override">
+              <summary>Front gaps &amp; edge banding · whole set</summary>
+              <div class="box-fields">
+                <label
+                  ><span>Gap between fronts (<span data-unit>in</span>)</span
+                  ><input id="frontGap" value="1/16" /></label
+                ><label
+                  ><span>Banding per edge (<span data-unit>in</span>)</span
+                  ><input id="frontBand" value="1/16"
+                /></label>
+              </div>
+            </details>
+          </div>
+          <div id="inspection" class="section-rule"></div>
+          <div id="positionInfo" class="section-rule" hidden></div>
+        </div>
+      </section>
+      <section id="boxes" hidden>
+        <h1>Size the drawer boxes</h1>
+        <div class="box-selectors">
+          <div id="boxBays" role="group" aria-label="Choose cabinet"></div>
+          <div>
+            <p id="boxStatus" role="status"></p>
+            <p class="note" id="boxClear"></p>
+            <button
+              id="boxStockSummary"
+              class="box-link"
+              type="button"
+              aria-controls="boxSettings"
+              hidden
+            ></button>
+          </div>
+        </div>
+        <details id="boxSettings" class="shop-override">
+          <summary>Opening, wood &amp; joinery</summary>
+          <div class="box-setup">
+            <div>
+              <div class="stock-grid">
+                <span>Drawer part</span
+                ><span>Nominal (<span data-unit>in</span>)</span
+                ><span>Actual (<span data-unit>in</span>)</span>
+                <label for="boxStock">Walls</label>
+                <select
+                  id="boxNominal"
+                  aria-label="Drawer wall nominal stock"
+                ></select>
+                <input
+                  id="boxStock"
+                  data-stock="Drawer wall thickness"
+                  autocomplete="off"
+                />
+                <label for="boxBottom">Bottom</label>
+                <select
+                  id="boxBottomNominal"
+                  aria-label="Drawer bottom nominal stock"
+                ></select>
+                <input
+                  id="boxBottom"
+                  data-stock="Bottom thickness"
+                  autocomplete="off"
+                />
+              </div>
+              <p id="boxStockNote" class="note"></p>
+              <div class="stock-actions">
+                <button class="box-link" id="editPlywood">Project stock</button>
+                <button class="box-link" id="sharePlywood">
+                  Use for all drawers
+                </button>
+                <button class="box-link" id="inheritPlywood">
+                  Use project stock
+                </button>
+                <span id="stockApplied" role="status"></span>
+              </div>
+            </div>
+            <div class="box-fields">
+              <label
+                ><span>Clear opening width (<span data-unit>in</span>)</span
+                ><input id="boxWidth" autocomplete="off"
+              /></label>
+              <label
+                ><span>Bottom groove depth (<span data-unit>in</span>)</span
+                ><input id="boxGroove" autocomplete="off"
+              /></label>
+              <label
+                >Drawer fronts<select id="boxFaceStyle">
+                  <option value="separate">Separate faces</option>
+                  <option value="exposed">Exposed box fronts</option>
+                </select></label
+              ><label
+                >Slide model<select id="boxSlide">
+                  <option value="563F">Blum 563F</option>
+                  <option value="563H">Blum 563H</option>
+                </select></label
+              >
+              <label
+                >Runner length<select id="boxRunner">
+                  <option value="0">Auto · longest that fits</option>
+                  <option value="9">9″</option>
+                  <option value="12">12″</option>
+                  <option value="15">15″</option>
+                  <option value="18">18″</option>
+                  <option value="21">21″</option>
+                </select></label
+              ><label
+                >Corner joint<select id="boxJoint">
+                  <option value="pocket">Pocket screws</option>
+                  <option value="rabbet">Locking rabbet</option>
+                </select></label
+              >
+              <label id="boxLipLabel"
+                ><span>Outside lip at each end (<span data-unit>in</span>)</span
+                ><input id="boxLip" autocomplete="off"
+              /></label>
+            </div>
+          </div>
+          <p class="note" id="lipSource" hidden></p>
+          <div id="cornerView" hidden></div>
+          <p class="note" id="boxWidthSource"></p>
+          <p id="runnerAdvice" class="note"></p>
+          <button type="button" id="resetBox">
+            Restore cabinet box defaults
+          </button>
+        </details>
+        <details id="boxHardwareLink" class="shop-override">
+          <summary>Slide profile height</summary>
+          <label for="boxProfile"
+            >Fixed bracket height (<span data-unit>in</span>) · this
+            cabinet</label
+          ><input id="boxProfile" autocomplete="off" />
+          <button id="resetBoxProfile" type="button">
+            Reset profile height
+          </button>
+          <p class="note">
+            The fixed bracket height sets the minimum space between slides and
+            can change box heights.
+          </p>
+        </details>
+        <div id="boxProposal" class="fit-preview" hidden></div>
+        <div id="boxSheet"></div>
+        <div id="grooveGuide"></div>
+        <p id="boxMethod" class="note"></p>
+      </section>
+      <section id="review" hidden>
+        <div class="review-title">
+          <h1>Assembly review</h1>
+          <div
+            class="choice"
+            role="group"
+            aria-label="Assembly view"
+            id="reviewModes"
+          ></div>
+        </div>
+        <p class="muted" id="reviewSize"></p>
+        <div id="studio" hidden>
+          <div class="model-view">
+            <div class="model-tools" role="group" aria-label="Camera controls">
+              <label class="camera-choice" data-icon="cube">
+                <select id="modelView" aria-label="View angle">
+                  <option value="angle">3D view</option>
+                  <option value="front">Front</option>
+                  <option value="right">Right</option>
+                  <option value="back">Back</option>
+                  <option value="left">Left</option>
+                  <option value="top">Top</option>
+                  <option value="bottom">Bottom</option>
+                </select>
+              </label>
+              <button
+                data-icon="ruler"
+                id="modelDims"
+                aria-pressed="true"
+                aria-label="Show dimensions"
+                title="Show dimensions"
+              ></button>
+              <button
+                data-icon="minus"
+                id="modelMinus"
+                aria-label="Zoom out"
+                title="Zoom out"
+              ></button>
+              <button
+                data-icon="plus"
+                id="modelPlus"
+                aria-label="Zoom in"
+                title="Zoom in"
+              ></button>
+              <button
+                data-icon="fit"
+                id="modelFit"
+                aria-label="Fit to view"
+                title="Fit to view"
+              ></button>
+              <button
+                data-icon="expand"
+                id="modelExpand"
+                aria-label="Expand viewer"
+                title="Expand viewer"
+              ></button>
+            </div>
+            <div id="modelScene">
+              <div id="modelWarning" class="fit-preview" hidden></div>
+              <canvas
+                id="modelCanvas"
+                tabindex="0"
+                role="img"
+                aria-describedby="modelHelp"
+              ></canvas>
+              <svg id="modelLines" aria-hidden="true"></svg>
+              <div id="modelTip" hidden></div>
+              <button id="exitSection" data-icon="close" hidden>
+                <span></span>
+              </button>
+            </div>
+            <div class="model-bottom">
+              <button id="modelExplode" data-icon="layers" aria-pressed="false">
+                Explode
+              </button>
+              <input
+                id="modelSpread"
+                aria-label="Exploded view spacing"
+                type="range"
+                min="0"
+                max="100"
+                value="0"
+              />
+              <output for="modelSpread" id="modelAmount" aria-live="off"
+                >0%</output
+              >
+              <button data-icon="reset" id="modelReset">Reset</button>
+            </div>
+          </div>
+          <figure class="sheet final-render" hidden id="reviewDrawing">
+            <div id="renderView"></div>
+            <figcaption>
+              Front view in installation order. Hardware omitted.
+              <span id="drawingWarning" hidden></span>
+            </figcaption>
+          </figure>
+          <aside class="part-pane" aria-label="Assembly details">
+            <details id="finishPanel">
+              <summary>
+                Finishes<span class="finish-stack" aria-hidden="true"
+                  ><i></i><i></i><i></i
+                ></span>
+              </summary>
+              <div id="finishTargets" role="group" aria-label="Apply finish to">
+                <button data-group="fronts">
+                  <span></span>Fronts<small></small>
+                </button>
+                <button data-group="drawers">
+                  <span></span>Boxes<small></small>
+                </button>
+                <button data-group="cabinets">
+                  <span></span>Cabinets<small></small>
+                </button>
+              </div>
+              <div id="finishScope" aria-live="polite"></div>
+              <h3>Wood</h3>
+              <div id="finishWoods" role="group" aria-label="Wood finish"></div>
+              <h3>
+                Solid color<span id="paintName" aria-hidden="true"></span>
+              </h3>
+              <div
+                id="finishPaints"
+                role="group"
+                aria-label="Paint color"
+              ></div>
+              <div class="custom-finish">
+                <input
+                  id="finishColor"
+                  type="color"
+                  aria-label="Custom solid color"
+                />
+                <input
+                  id="finishHex"
+                  aria-label="Hex color"
+                  aria-describedby="finishError"
+                  maxlength="7"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+                <button id="finishReset">Reset finishes</button>
+              </div>
+              <small id="finishError" role="alert" hidden
+                >Enter six hex digits, like #304F61.</small
+              >
+              <small>Finishes leave the cut list unchanged.</small>
+            </details>
+            <div class="part-nav">
+              <div class="part-label">
+                <label for="modelPart">Inspect a part</label>
+                <span id="pieceCount"></span>
+                <button
+                  id="partClear"
+                  data-icon="close"
+                  hidden
+                  aria-label="Clear selection"
+                  title="Clear selection"
+                ></button>
+              </div>
+              <select id="modelPart"></select>
+            </div>
+            <div id="modelSummary">
+              <div id="reviewGaps" hidden></div>
+              <button
+                id="modelSection"
+                aria-pressed="false"
+                data-icon="layers"
+                hidden
+              >
+                Side cutaway
+              </button>
+              <div id="assemblyStats"></div>
+            </div>
+            <div id="partInspector" hidden>
+              <div id="partReadout" aria-live="polite" aria-atomic="true"></div>
+              <div class="pull-row">
+                <button data-icon="pull" id="partPull" aria-pressed="false">
+                  Pull out
+                </button>
+                <input
+                  type="range"
+                  aria-label="Pull selected part out"
+                  id="partTravel"
+                  min="0"
+                  max="100"
+                  value="0"
+                />
+              </div>
+              <div class="part-actions">
+                <button id="partIsolate" data-icon="focus" aria-pressed="false">
+                  Isolate
+                </button>
+                <button id="partOpen"></button>
+              </div>
+              <button class="box-link" id="partEdit"></button>
+            </div>
+          </aside>
+        </div>
+        <p id="modelHelp" hidden>
+          Drag to orbit · Shift-drag to pan · Pinch or scroll to zoom · Drag a
+          selected part to pull it out · Double-click to isolate. Hatching shows
+          hidden wood. Measurements show the cabinet body or selected part.
+          Hardware omitted.
+          <span
+            >Arrow keys rotate, + and − zoom, Home resets, Escape goes
+            back.</span
+          >
+        </p>
+        <div id="reviewCabinets"></div>
+      </section>
+      <section id="shop" hidden>
+        <div class="shop-header">
+          <div>
+            <h1>Shop</h1>
+            <p id="shopTotals" class="muted" role="status"></p>
+          </div>
+          <div class="shop-actions">
+            <label class="cut-scope"
+              >Parts to cut
+              <select id="cutScope" aria-controls="finalCuts">
+                <option value="all">Full project</option>
+                <option value="cabinets">Cabinets only</option>
+                <option value="boxes">Drawer boxes only</option>
+                <option value="drawers">Drawer faces only</option>
+                <option value="fronts">Doors + drawer faces</option>
+              </select>
+            </label>
+            <button id="printChecklist">Print checklist</button>
+            <button class="next" id="printCuts">Print shop packet</button>
+          </div>
+        </div>
+        <div class="shop-links">
+          <button class="box-link" id="jumpList">Cut list ↓</button>
+          <button class="box-link" id="jumpCuts">Cut checklist ↓</button>
+          <button class="box-link" id="jumpSheets">Sheet layouts ↓</button>
+          <button class="box-link" id="jumpSlides">Slides ↓</button>
+          <button class="box-link" id="editShopStock">Edit stock</button>
+        </div>
+        <section id="finalCuts">
+          <div class="print-brand"><img src="/icon-192.png" alt="" />CutIt</div>
+          <div class="materials">
+            <div id="stockSummary"></div>
+            <div class="box-fields saw-settings">
+              <label
+                ><span>Saw kerf (<span data-unit>in</span>)</span
+                ><input id="kerf" value="1/8"
+              /></label>
+              <label
+                ><span>Edge trim (<span data-unit>in</span>)</span
+                ><input id="edgeTrim" value="0"
+              /></label>
+            </div>
+          </div>
+          <details id="scrapInventory">
+            <summary>
+              Scrap inventory <span id="scrapStatus">Add offcuts</span>
+            </summary>
+            <div class="scrap-controls">
+              <label
+                ><input id="useScraps" type="checkbox" checked />Use
+                scrap</label
+              >
+              <span
+                >Grain runs along the first dimension. Match the measured
+                thickness.</span
+              >
+            </div>
+            <form id="addScrap" autocomplete="off" novalidate>
+              <label
+                >Match project stock<select id="scrapStock"></select
+              ></label>
+              <label>
+                <span>Along grain (<span data-unit>in</span>)</span>
+                <input id="scrapAlong" required />
+              </label>
+              <label>
+                <span>Across grain (<span data-unit>in</span>)</span>
+                <input id="scrapAcross" required />
+              </label>
+              <label
+                >Quantity<input
+                  id="scrapQty"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value="1"
+                  required
+              /></label>
+              <button class="next" type="submit">Add offcut</button>
+              <label class="squared-stock"
+                ><input id="scrapSquared" type="checkbox" />Already square ·
+                skip edge trim</label
+              >
+            </form>
+            <p id="scrapError" class="err" role="alert"></p>
+            <ul id="scrapList" aria-label="Saved offcuts"></ul>
+            <div class="scrap-controls" id="leftovers">
+              <button class="box-link" id="saveOffcuts"></button>
+              <span id="offcutMinimum"></span>
+            </div>
+            <div class="scrap-controls" id="nextInventory" hidden>
+              <button class="box-link" id="useOffcuts">
+                Update inventory after cutting
+              </button>
+              <button class="box-link" id="discardOffcuts">Discard plan</button>
+              <span id="stockChange"></span>
+            </div>
+          </details>
+          <div id="projectSummary"></div>
+          <div class="summary-head">
+            <h2 tabindex="-1" id="cutListHeading">Cut list</h2>
+            <div
+              class="choice"
+              id="listViews"
+              role="group"
+              aria-label="Cut list view"
+            >
+              <button aria-pressed="true" aria-controls="cabinetLedger">
+                By cabinet
+              </button>
+              <button aria-pressed="false" aria-controls="groupedCuts">
+                Summary
+              </button>
+            </div>
+            <button id="checkUnits" class="box-link"></button>
+          </div>
+          <div id="printGuide"></div>
+          <div id="cabinetLedger"></div>
+          <div id="groupedCuts" hidden></div>
+          <div class="checklist-intro">
+            <div class="summary-head checklist-head">
+              <h2 id="checklistHeading" tabindex="-1">Cut checklist</h2>
+              <button id="toggleGroups" class="box-link">
+                Expand all cabinets
+              </button>
+            </div>
+            <div id="checkWarning" role="status"></div>
+            <p id="cutProgress"></p>
+          </div>
+          <div id="cutChecklist"></div>
+          <section id="sheetPlans" aria-label="Sheet layouts"></section>
+        </section>
+        <div id="slideSetup">
+          <h2 id="slideHeading">Install the drawer slides</h2>
+          <label class="shop-pick"
+            >Cabinet for slide instructions<select id="shopCabinet"></select
+          ></label>
+          <p class="muted" id="shopContext"></p>
+          <div id="slideTicket" class="split">
+            <figure class="sheet">
+              <svg
+                id="bracketDrawing"
+                class="bracket-svg"
+                viewBox="0 0 360 266"
+                role="img"
+                aria-label="Fixed slides and the spacer lengths between them"
+              ></svg>
+              <figcaption id="bracketCaption">
+                Side view of one cabinet wall. Use the same spacers on the
+                opposite wall.
+              </figcaption>
+            </figure>
+            <div>
+              <h2>Start at the cabinet floor</h2>
+              <p id="spacerHelp" class="muted">
+                Stand each spacer on the top edge of the installed slide. Rest
+                the next slide on the spacer.
+              </p>
+              <ol class="install-steps" id="installSteps"></ol>
+              <details class="shop-override">
+                <summary>Slide specifications &amp; measured override</summary>
+                <p class="note">
+                  Measure the fixed metal bracket from its lower edge to its
+                  upper edge. An override applies to this cabinet only.
+                  <a
+                    id="profileSpec"
+                    href="https://s1.img-b.com/build.com/mediabase/specifications/blum/893173/blum-563f4570b-specification-sheet.pdf"
+                    target="_blank"
+                    rel="noreferrer"
+                    >563F4570B specification sheet</a
+                  >
+                </p>
+                <label class="label" for="bracketH"
+                  >Fixed profile height (<span data-unit>in</span>)</label
+                ><input id="bracketH" autocomplete="off" /><button
+                  id="resetBracket"
+                  type="button"
+                >
+                  Reset profile height
+                </button>
+                <p class="note" id="heightSource"></p>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="bar">
+        <button id="previous"></button
+        ><button class="next" id="advance"></button>
+      </div>
+    </main>
+    <script type="module" src="./planner/walkthrough.js"></script>
   </body>
 </html>

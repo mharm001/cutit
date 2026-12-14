@@ -5,8 +5,10 @@ import { MM, nominalThickness } from "./shop-measure.js";
 import {
   drawerStock,
   materialKey,
+  packStock,
   projectStock,
   sheetStock,
+  validScraps,
 } from "../planner/stock.js";
 import {
   defaultFinishes,
@@ -162,4 +164,93 @@ test("studio finish channels remain independent, reject invalid imports and remo
   setFinishes();
   assert.deepEqual([...finishUniforms.slice(4, 8)], walnut);
   assert.deepEqual(finishes, defaultFinishes);
+});
+
+test("offcuts follow grain, match both stock readings, and can only be allocated once across a batch", () => {
+  const board = { t: 45 / 64, nominal: 3 / 4 };
+  const piece = { ...board, w: 30.25, h: 20.25, id: 1 };
+  const scraps = [
+    piece,
+    { ...piece, id: 2, planned: true },
+    { ...piece, id: 3, t: 46 / 64 },
+    { ...piece, id: 4, nominal: 5 / 8 },
+    { ...piece, id: 5, w: 20.25, h: 30.25 },
+    { ...piece, id: 6, h: 20.25 - 1 / 64 },
+  ];
+  const panels = [{ crossDim: 30, ripDim: 20 }];
+  const plan = packStock(panels, materialKey(board), scraps, 1 / 8, 1 / 8, 20);
+  assert.deepEqual(
+    plan.map((s) => [s.scrapId, s.copies, s.cuts]),
+    [
+      [1, 1, 4],
+      [undefined, 19, 6],
+    ],
+  );
+  assert.equal(
+    plan.reduce((n, s) => n + s.panels.length * s.copies, 0),
+    20,
+  );
+  assert.equal(scraps.length, 6);
+});
+
+test("an oversized part can use a matching long remnant, never a second copy of that remnant", () => {
+  const piece = { id: 1, t: 45 / 64, nominal: 3 / 4, w: 108, h: 24 };
+  const panels = [{ crossDim: 104, ripDim: 20 }];
+  const plan = (n) =>
+    packStock(panels, materialKey(piece), [piece], 1 / 8, 1 / 8, n);
+  assert.equal(plan(1)[0].scrapId, 1);
+  assert.equal(plan(2), null);
+});
+
+test("a project cannot import duplicate pieces, impossible dimensions or invalid inventory state", () => {
+  const piece = { id: 1, w: 48, h: 43, t: 45 / 64, nominal: 3 / 4 };
+  assert.equal(
+    validScraps([
+      { ...piece, reserved: true },
+      { ...piece, id: 2, planned: true, parent: 1 },
+    ]),
+    true,
+  );
+  for (const item of [
+    null,
+    { w: -1 },
+    { h: Infinity },
+    { t: 0 },
+    { nominal: "3/4" },
+    { planned: "false" },
+    { squared: 1 },
+    { planned: true, reserved: true },
+    { planned: true, id: 2, parent: 1 },
+    { parent: 1 },
+    { id: 1.1 },
+  ]) {
+    assert.equal(validScraps([item && { ...piece, ...item }]), false);
+  }
+  assert.equal(validScraps([piece, piece]), false);
+  assert.equal(
+    validScraps(
+      Array(501)
+        .fill(piece)
+        .map((s, i) => ({ ...s, id: i + 1 })),
+    ),
+    false,
+  );
+});
+
+test("an already squared leftover fits without trimming it twice", () => {
+  const piece = { id: 1, t: 45 / 64, nominal: 3 / 4, w: 30, h: 20 };
+  const panels = [{ crossDim: 30, ripDim: 20 }];
+  const plan = (squared) =>
+    packStock(
+      panels,
+      materialKey(piece),
+      [{ ...piece, squared }],
+      1 / 8,
+      1 / 8,
+      1,
+    )[0];
+  assert.equal(plan(false).isScrap, undefined);
+  assert.equal(plan(true).scrapId, 1);
+  assert.equal(plan(true).edgeTrim, 0);
+  assert.equal(plan(true).cuts, 0);
 });

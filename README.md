@@ -1,12 +1,10 @@
-# CutIt — Plywood Cut Calculator
+# CutIt cabinet planner
 
-A plywood cut optimizer for cabinet construction. Enter your space dimensions, number of cabinets, and stock thickness — get optimized cut diagrams with step-by-step instructions for your tracksaw and MFT.
+Open [CutIt](https://harmant.app/cutit/) or start Vite and visit `/cutit/`. Plan the opening, cabinets, fronts and drawer boxes, check the assembly in 3D, then print the cutting layouts in Shop. Earlier planner and study bookmarks redirect to the same app.
 
-## Cabinet planner
+Use **Project** to name, download or reopen a design. The active design, selected parts, scrap inventory and cut progress are saved in this browser. Download a copy to move to a different device or address. The [usability review](docs/cabinet-planner-review.md) covers measurement conventions and verification limits.
 
-Open **Cabinet planner** from the calculator or visit `/cutit/planner/` after starting Vite. The planner follows Space → Cabinets → Fronts → Drawer boxes → Review → Shop. The old study address redirects to the planner.
-
-Use **Project** to name, download or reopen a design. The active design and its cut progress are saved in this browser. The planner and sheet calculator keep separate projects. The [usability review](docs/cabinet-planner-review.md) covers the sample set, measurement conventions and verification limits.
+## Design and review
 
 In **Space**, choose **Cabinet body** to have doors and applied drawer faces project beyond the entered depth. Choose **Closed fronts** when the finished set must fit inside that depth. Saved designs from before this choice retain their closed depth and back settings.
 
@@ -26,25 +24,22 @@ In **Review**, drag to orbit, Shift-drag to pan and pinch or scroll to zoom. Wit
 
 Use **Finishes** in Review or Live preview to choose from six woods, 36 solid colors or a custom hex color. Choose a finish separately for doors and drawer faces, drawer boxes and cabinets. In the color grid, use the arrow keys to browse and Enter to apply. The project saves these choices. They affect appearance only. Set sheet thicknesses separately under **Cabinets**.
 
+## Shop
+
 In **Shop**, choose **Parts to cut** to plan the full project, cabinets only, drawer boxes only, drawer faces only, or doors and drawer faces together. If the boxes are already built, choose **Drawer faces only**. This keeps the separate face panels, accounts for edge banding and recalculates the sheets and saw cuts. Exposed box fronts stay with the drawer boxes. Switching jobs preserves checked pieces.
 
-The shopping list shows nominal plywood sizes next to measured stock. Checkboxes for buying sheets are temporary. Set saw kerf and edge trim, then compare **By cabinet** with the **Summary** of matching parts. Cut sizes are shown along the grain first, then across it. Open an underlined ≈ size for the calculated cut. Select a cut ID in Review to find it on the checklist, then a sheet number to highlight the part and strip. **Print checklist** gives one checkbox per piece. **Print shop packet** adds the relevant assembly and drawer details, matching cuts, scaled sheet layouts, numbered cuts and offcuts. The planner uses the calculator’s strip optimizer with new 4 × 8 ft sheets grouped by thickness. The calculator manages its own scrap inventory.
+The shopping list shows nominal plywood sizes next to measured stock. Checkboxes for buying sheets are temporary. Set saw kerf and edge trim, then compare **By cabinet** with the **Summary** of matching parts. Cut sizes are shown along the grain first, then across it. Open an underlined ≈ size for the calculated cut. Select a cut ID in Review to find it on the checklist, then a sheet number to highlight the part and strip. **Print checklist** gives one checkbox per piece. **Print shop packet** adds the relevant assembly and drawer details, matching cuts, scaled sheet layouts, numbered cuts and offcuts.
 
-## Features
+### Use scrap before buying sheets
 
-- **Space-based layout** — enter total opening width, divide into cabinets, multiply for repeated sets
-- **Cabinet groups** — different dimensions per group (A, B, C), each with its own reference diagram
-- **Pocket hole construction** — automatic panel sizing (sides, top/bottom, back, stringers)
-- **Two stock thicknesses** — cabinet stock and back stock with actual (not nominal) dimensions
-- **Cut planning** — compares grain-preserving strip layouts on 4×8 stock and available scraps. It ranks candidates by sheets to buy, saw passes, stock area, kerf loss and largest offcut. A remaining factory edge counts as a finished edge.
-- **Cabinet widths and fronts** — use equal or measured cabinet widths, allow for reveals and edge banding, and cut the full project, drawer faces only, or doors and drawer faces together.
-- **Step-by-step cut guides** — numbered rip and crosscut passes, including shared trims
-- **Visual blueprints** — SVG diagrams with dimensions, color-coded by panel type
-- **Shop printouts** — in Cut plan, choose **Print checklist** for one checkbox per physical piece with its ID, grain-oriented cut dimensions and actual stock thickness. **Print cut sheets** includes that checklist with the diagrams and cutting sequence.
-- **Project save/load** — localStorage persistence for managing multiple projects
-- **Scrap inventory** — save planned offcuts with the project and mark pieces on hand once cut
-- **Shopping list** — checkbox list of sheets to buy, grouped by nominal thickness
-- **PWA support** — install on iPhone/iPad home screen, works offline
+1. In **Shop**, choose **Parts to cut**. Set **Saw kerf** and **Edge trim**. Trim includes the kerf and applies to each of the four edges.
+2. Open **Scrap inventory** and match the actual and nominal sizes of your plywood. Enter the length **along the grain** first, then the width **across the grain**. Set the quantity. Check **Already square** to skip edge trim on this piece. Choose **Add offcut**.
+3. Check **From scrap** and **Sheets to buy**. CutIt compares layouts by new sheets needed, then saw cuts, stock area, blade loss and largest leftover. It may leave an offcut unused if using it saves no sheets. Clear **Use scrap** to compare full sheets alone.
+4. The printed maps identify each offcut by its S number. Grain always runs left to right. A number such as 1-A identifies a strip on the first layout.
+5. **Save planned offcuts** sets aside one list of expected leftovers at least 2″ × 2″. The current maps stay intact. If you revise the plan before cutting, choose **Discard plan** and save the new leftovers.
+6. After finishing every cut on the saved list, choose **Update inventory after cutting**. Confirm to remove all used offcuts, add the leftovers as square stock and recalculate. Inventory belongs to this project.
+
+[Try the two-set example](https://harmant.app/cutit/?example=offcuts#shop). With 1/8″ kerf, 1/8″ trim per edge and 45/64″ actual stock, the twelve drawer faces fit on 48″ × 43″ and 48″ × 47″ offcuts with grain along 48″. The example asks before replacing an open project.
 
 ## Setup
 
@@ -53,7 +48,7 @@ npm install
 npm run dev
 ```
 
-## Test the calculator
+## Test the planner
 
 Run `npm test` for the calculation tests. For the browser flows, install Chromium once with
 `npx playwright install chromium`, then run `npm run test:flow`. This builds the app and
@@ -73,4 +68,4 @@ Visit the deployed URL on your phone, tap Share → "Add to Home Screen". The ap
 
 ## Tech
 
-React 18, Vite, SVG rendering, localStorage, Service Worker.
+Vite, JavaScript, SVG, WebGL 2, localStorage and a service worker for offline use.

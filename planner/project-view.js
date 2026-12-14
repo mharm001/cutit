@@ -1434,7 +1434,8 @@ export function projectTicket(cases, cabinets, layouts, builds, precision) {
     $("jumpSheets").parentElement.hidden =
     $("checklistHeading").closest(".checklist-intro").hidden =
       false;
-  const references = sheetPlans(groups, cases, partial, tapeStep, scopeLabel);
+  const { references, sheets } =
+    sheetPlans(groups, cases, partial, tapeStep, scopeLabel) ?? {};
   if (!references) {
     const unmeasured = [
       ...new Set(
@@ -1754,4 +1755,5 @@ export function projectTicket(cases, cabinets, layouts, builds, precision) {
   $("toggleGroups").textContent = list.querySelector(".cut-group:not([open])")
     ? "Expand all cabinets"
     : "Collapse all cabinets";
+  return { parts, sheets, allParts: allGroups.flat() };
 }

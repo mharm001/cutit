@@ -1,6 +1,6 @@
 import { increments } from "./layout.js";
 import { slideLengths } from "../src/box-planner.js";
-import { validLabel } from "./stock.js";
+import { validLabel, validScraps } from "./stock.js";
 import { validFinishes } from "./finishes.js";
 
 const key = "cutit-cabinet-design-v1";
@@ -76,6 +76,13 @@ export function validate(saved) {
       saved.cabinets.length <= 50 &&
       saved.cabinets.every(validCabinet) &&
       validFinishes(saved.finishes) &&
+      [undefined, "all", "cabinets", "boxes", "drawers", "fronts"].includes(
+        saved.cutScope,
+      ) &&
+      (saved.useScraps === undefined || typeof saved.useScraps === "boolean") &&
+      (saved.scraps === undefined || validScraps(saved.scraps)) &&
+      (saved.lastScrapId === undefined ||
+        (Number.isSafeInteger(saved.lastScrapId) && saved.lastScrapId >= 0)) &&
       entries(saved.measuredWidths, 50) &&
       saved.measuredWidths.length === saved.cabinets.length &&
       (saved.plywood === undefined ||
@@ -196,7 +203,7 @@ export function fileControls(current, replace, initial) {
     }
     if (
       !confirm(
-        "Replace this design and its cut progress? Download a copy first if you want to keep them.",
+        "Replace this design, its offcuts and cut progress? Download a copy first if you want to keep them.",
       )
     )
       return;

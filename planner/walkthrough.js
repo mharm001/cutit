@@ -8,6 +8,12 @@ import {
 import { fittingTandemLengths, fitsTandemWall } from "../src/box-planner.js";
 import { checked, readDesign, writeDesign, fileControls } from "./storage.js";
 import { drawerStock, projectStock, sheetStock } from "./stock.js";
+import {
+  inventoryControls,
+  lastScrapId,
+  restoreScraps,
+  scraps,
+} from "./inventory.js";
 import "../src/register-worker.js";
 import {
   hasFace,
@@ -139,6 +145,10 @@ function currentDesign() {
     depthMode,
     kerf,
     edgeTrim,
+    scraps,
+    lastScrapId,
+    useScraps: $("useScraps").checked,
+    cutScope: $("cutScope").value,
     removed: removedCabinets,
     checked: [...checked],
   };
@@ -156,7 +166,8 @@ function restoreDesign(saved) {
   showFinishes("fronts");
   $("finishPanel").open = false;
   $("stockApplied").replaceChildren();
-  $("cutScope").value = "all";
+  $("cutScope").value = saved.cutScope ?? "all";
+  restoreScraps(saved);
   cabinets.splice(0, cabinets.length, ...saved.cabinets);
   spaceValues.splice(0, 5, ...saved.spaceValues);
   measuredWidths.splice(0, measuredWidths.length, ...saved.measuredWidths);
@@ -1881,6 +1892,10 @@ choices(
   ["Open drawers", "Closed", "Frames"],
   (mode) => (previewMode = mode),
 );
+function renderShop() {
+  const job = projectTicket(...lastProject);
+  displayScraps(job, lastProject[0]?.edgeTrim);
+}
 function renderOutput() {
   const [cases, items, layouts, builds] = lastProject;
   preview();
@@ -1895,7 +1910,7 @@ function renderOutput() {
       editCabinet,
       selected,
     );
-  if (stage === "shop") projectTicket(...lastProject);
+  if (stage === "shop") renderShop();
   if (!cases) return;
   const issueIndex = items.findIndex((c, i) =>
     stage === "shop"
@@ -2069,7 +2084,7 @@ function draw() {
     set("caseOpenings", "");
     set("reviewSize", "");
     projectReview(null, cabinets, [], [], false);
-    if (stage === "shop") projectTicket(...lastProject);
+    if (stage === "shop") renderShop();
     set("widthExplanation", e.message);
     set("widthRemainder", "—");
     set("builtWidth", "—");
@@ -2358,8 +2373,55 @@ finishControls(() => {
   if (stage === "review") refreshReview();
   saveDesign();
 });
+const displayScraps = inventoryControls(() => {
+  saveDesign();
+  renderShop();
+}, syncInchPickers);
 const initial = structuredClone(currentDesign());
-restoreDesign(readDesign());
+function startingDesign() {
+  const saved = readDesign();
+  const url = new URL(location.href);
+  if (url.pathname.endsWith("/index.html")) {
+    url.pathname = url.pathname.slice(0, -"index.html".length);
+    history.replaceState(null, "", url);
+  }
+  if (url.searchParams.get("example") !== "offcuts") return saved;
+  // Consume this existing example link once, so reloads keep subsequent edits.
+  url.searchParams.delete("example");
+  url.hash ||= "shop";
+  history.replaceState(null, "", url);
+  if (
+    saved &&
+    !confirm(
+      "Load the two-set offcut example? This replaces your open design, offcuts and cut progress.",
+    )
+  )
+    return saved;
+  const job = structuredClone(initial);
+  job.name = "Two cabinet sets";
+  job.spaceValues[4] = "2";
+  job.cutScope = "drawers";
+  job.edgeTrim = "1/8";
+  job.scraps = [43, 47].map((h, i) => ({
+    id: i + 1,
+    w: 48,
+    h,
+    t: 45 / 64,
+    nominal: 3 / 4,
+  }));
+  job.finishes = { fronts: "#cbb69f", drawers: "Birch", cabinets: "Maple" };
+  for (const cabinet of job.cabinets) {
+    cabinet.frame = {
+      back: "rails",
+      backWidth: "4",
+      top: "rails",
+      topWidth: "4",
+    };
+    if (cabinet.type === "Drawers") cabinet.box.groove = "5/16";
+  }
+  return job;
+}
+restoreDesign(startingDesign());
 $("units").onchange = () => {
   if (document.activeElement instanceof HTMLInputElement)
     document.activeElement.blur();
@@ -2368,7 +2430,7 @@ $("units").onchange = () => {
 };
 $("projectName").oninput = saveDesign;
 $("files").onclose = () => {
-  if (stage === "shop") projectTicket(...lastProject);
+  if (stage === "shop") renderShop();
 };
 fileControls(
   currentDesign,
@@ -2383,7 +2445,10 @@ fileControls(
   initial,
 );
 $("cutChecklist").addEventListener("change", saveDesign);
-$("cutScope").onchange = renderOutput;
+$("cutScope").onchange = () => {
+  saveDesign();
+  renderOutput();
+};
 $("previous").onclick = () =>
   go(slug(stages[stages.map(slug).indexOf(stage) - 1]));
 
@@ -2727,14 +2792,14 @@ for (const input of document.querySelectorAll(
 ))
   input.maxLength = 48;
 for (const input of document.querySelectorAll(
-  "#spaceFields [data-label] + input, .box-fields input, input[data-stock], #boxProfile, #bracketH",
+  "#spaceFields [data-label] + input, .box-fields input, input[data-stock], #boxProfile, #bracketH, #scrapAlong, #scrapAcross",
 ))
   addInchPicker(input);
 draw();
 navigate(location.hash.slice(1));
 let openBeforePrint = [];
 window.addEventListener("beforeprint", () => {
-  if (stage !== "shop") projectTicket(...lastProject);
+  if (stage !== "shop") renderShop();
   expandChecklist();
   openBeforePrint = Array.from(
     document.querySelectorAll("#cutChecklist details:not([open])"),

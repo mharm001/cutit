@@ -151,7 +151,8 @@ export function finishControls(save) {
   for (const button of $("finishTargets").children)
     button.onclick = () => showFinishes(button.dataset.group);
   const palette = $("finishPaints");
-  palette.onpointerover = (e) => paintCaption(e.target.closest("button"));
+  // Scrolling to a keyboard-focused swatch can move a different one under a stationary pointer.
+  palette.onpointermove = (e) => paintCaption(e.target.closest("button"));
   palette.onpointerleave = () =>
     paintCaption(palette.querySelector(":focus-visible"));
   palette.addEventListener("focusin", (e) => {
