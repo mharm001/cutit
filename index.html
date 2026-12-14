@@ -8,10 +8,10 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="CutIt" />
     <meta name="description" content="Plywood cut optimizer for cabinet construction" />
-    <link rel="manifest" href="/cutit/manifest.json" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/cutit/favicon-32.png" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/cutit/favicon-16.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/cutit/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>CutIt — Plywood Cut Calculator</title>
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -21,12 +21,5 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
-    <script>
-      if ("serviceWorker" in navigator) {
-        window.addEventListener("load", () => {
-          navigator.serviceWorker.register("/cutit/sw.js");
-        });
-      }
-    </script>
   </body>
 </html>

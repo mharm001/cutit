@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { frontLayout } from "./front-layout.js";
 import { frontGaps } from "./front-gaps.js";
+import { inchSteps } from "./shop-measure.js";
 
 export function fitLabel(policy, denominator) {
   return policy === "clearance" ? `Cut on 1/${denominator}″ tape marks` : "Keep gaps exact";
@@ -11,7 +12,7 @@ function GapDrawing({group,layout,region}) {
   return <svg className="gap-drawing" viewBox={`${-pad} ${-pad} ${w+2*pad} ${h+2*pad}`}
     style={{aspectRatio:`${w+2*pad} / ${h+2*pad}`}} role="img" aria-label={`Gap preview highlighting ${region.label.toLowerCase()}`}>
     <rect width={w} height={h} fill="#5c635c"/>
-    {layout.faces.map(f=><g key={f.id}>
+    {layout.faces.filter(f=>!f.exposed).map(f=><g key={f.id}>
       <rect x={f.x} y={f.y} width={f.w} height={f.h}/>
       {f.w>w*.065 && f.h>h*.055 && <text x={f.x+f.w/2} y={f.y+f.h/2} fontSize={Math.min(w*.03,f.w*.20,f.h*.5)}>{f.id}</text>}
     </g>)}
@@ -74,9 +75,9 @@ function fitSummary(result,fronts,format) {
   return details.length ? details.join(" · ") : "All cuts fit with the requested gaps";
 }
 
-export function FrontPrecision({group,layout,onChange,format}) {
+export function FrontPrecision({caseStock,group,layout,onChange,format}) {
   const f=group.fronts, increment=f.increment || 0, policy=f.fitPolicy ?? "gaps";
-  const fits=increment ? Object.fromEntries(["gaps","clearance"].map(k=>[k,k===policy ? layout : frontLayout(group,k)])) : {};
+  const fits=increment ? Object.fromEntries(["gaps","clearance"].map(k=>[k,k===policy ? layout : frontLayout(group,k,caseStock)])) : {};
   const comparable=increment && Object.values(fits).every(l=>(l.preview ?? l).precision);
   const identical=comparable && !fits.gaps.error && !fits.clearance.error &&
     fits.gaps.bays.every((b,i)=>b.x===fits.clearance.bays[i].x && b.w===fits.clearance.bays[i].w &&
@@ -84,8 +85,8 @@ export function FrontPrecision({group,layout,onChange,format}) {
   const p=layout.precision;
   return <section className="front-precision" tabIndex={-1} id={`fronts-${group.id}-precision`}>
     <fieldset className="precision-step"><legend>Front cut precision</legend>
-      <div className="segmented">{[[0,"Exact"],[16,"Nearest 1/16″"],[8,"Nearest 1/8″"]].map(([value,label])=>
-        <button key={value} aria-pressed={increment===value} onClick={()=>onChange({...f,increment:value})}>{label}</button>)}</div>
+      <div className="segmented">{[0,...inchSteps].map(value=>
+        <button key={value} aria-pressed={increment===value} onClick={()=>onChange({...f,increment:value})}>{value ? "Nearest 1/"+value+"″" : "Exact"}</button>)}</div>
     </fieldset>
     {layout.preview && <p className="precision-error" role="alert">{layout.error}</p>}
     {comparable && !identical && <fieldset className="fit-select"><legend>Fit preference</legend>

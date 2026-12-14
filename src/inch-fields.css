@@ -1,0 +1,84 @@
+:root {
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.5 4.5 4.5 4.5-4.5' fill='none' stroke='%23c7d6df' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+main select,
+.workshop select,
+.inch-picker {
+  appearance: none;
+  background-image: var(--select-arrow);
+  background-repeat: no-repeat;
+  background-size: 12px 8px;
+  background-position: right 14px center;
+  padding-right: 38px;
+}
+.workshop select {
+  padding-block: 8px;
+  padding-left: 12px;
+}
+.inline-fields select,
+.workshop .measure select {
+  background-position: right 10px center;
+  padding-inline: 7px 29px;
+}
+
+.inch-entry {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.inch-entry:has(.inch-picker:not([hidden])) input {
+  padding-right: 55px;
+  font-variant-numeric: tabular-nums;
+}
+.inch-picker {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 49px;
+  height: 42px;
+  /* WebKit includes the hidden select's longest option in page overflow. */
+  overflow: clip;
+  padding: 0;
+  border-radius: 0 4px 4px 0;
+  color: #c7d6df;
+}
+.inch-picker::before {
+  content: "″";
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  padding-left: 9px;
+  border-left: 1px solid #455f6e;
+  font-size: 19px;
+  line-height: 1.1;
+}
+.inch-picker:hover,
+.inch-picker:focus-within {
+  background-color: #2c424d;
+}
+.inch-picker:has(:focus-visible) {
+  outline: 2px solid #a9dcff;
+  outline-offset: 1px;
+}
+/* Only the arrow area opens the native menu. The full number stays editable. */
+.inch-picker select,
+.workshop .inch-picker select {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  opacity: 0;
+  padding: 0;
+}
+@media (forced-colors: active) {
+  main select,
+  .workshop select {
+    appearance: auto;
+    background-image: none;
+  }
+  .inch-picker::before {
+    content: "″ ▾";
+  }
+}

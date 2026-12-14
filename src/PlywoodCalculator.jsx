@@ -1,9 +1,15 @@
-import { useState, useRef, useMemo, useEffect } from "react";
+import { BoxEditor, BoxSchedule, MeasuredFaces } from "./box-editor";
+import { boxDefaults } from "./box-planner";
+import { UnitContext, LengthField, InchPicker, useShopUnits } from "./shop-input";
+import { boxTapeIncrement, cutTicketLength, formatLength, shopLength, tapeLength, parseLength, inchMarks, nominalThickness } from "./shop-measure";
+import { Fragment, useState, useRef, useMemo, useEffect } from "react";
 import "./workshop.css";
+import "./inch-fields.css";
 import { FrontPrecision, PrecisionNotes, fitLabel } from "./front-precision-view";
 import { useDrawingGuide, DrawingLocator, ElevationGuide } from "./drawing-guide";
 import { facesToCut, frontLayout, newFronts, baySettings, bandPresets, cabinetWidthAt, measuredWidths } from "./front-layout";
-import { stripPack } from "./cut-plan";
+import { passes, stripPack } from "./cut-plan";
+import { cabinetDepths, defaultBackFit } from "./cabinet-depth";
 import { drawerBox } from "./drawer-box";
 import { flushSync } from "react-dom";
 
@@ -13,63 +19,18 @@ const DEFAULT_KERF = 0.125;
 const APP_VERSION = "1.2.0";
 const selectOnFocus = (e) => e.target.select();
 
-// ─── Fraction helpers (1/16 for dims, 1/64 for thickness) ───
-const FRACS16 = Array.from({ length: 16 }, (_, i) => i / 16);
-const FRAC16_LABELS = FRACS16.map((f) => {
-  if (f === 0) return "0";
-  let n = Math.round(f * 16), d = 16;
-  while (n % 2 === 0) { n /= 2; d /= 2; }
-  return `${n}/${d}`;
-});
-const FRACS64 = Array.from({ length: 64 }, (_, i) => i / 64);
-const FRAC64_LABELS = FRACS64.map((f) => {
-  if (f === 0) return "0";
-  let n = Math.round(f * 64), d = 64;
-  while (n % 2 === 0) { n /= 2; d /= 2; }
-  return `${n}/${d}`;
-});
-function nearestFrac(dec, fracs) {
-  let best = 0, bestD = Math.abs(dec);
-  fracs.forEach((f, i) => { const d = Math.abs(dec - f); if (d < bestD) { bestD = d; best = i; } });
-  return best;
-}
-function toFrac16(dec) {
-  const whole = Math.floor(dec);
-  const rem = dec - whole;
-  const fi = nearestFrac(rem, FRACS16);
-  if (fi === 0) return `${whole}`;
-  return whole > 0 ? `${whole}-${FRAC16_LABELS[fi]}` : FRAC16_LABELS[fi];
-}
 // Round DOWN to nearest 1/16 for cut dimensions
 function rd16(v) { return Math.floor(v * 16) / 16; }
-function fmtDim(inches) { return `${toFrac16(rd16(inches))}"`; }
-// Format raw (no rounding) for inputs/labels — uses best-fit denominator up to 64ths
-function fmtRaw(inches) {
-  const whole = Math.floor(inches);
-  const rem = inches - whole;
-  if (rem < 1/128) return `${whole}"`;
-  for (const d of [2, 4, 8, 16, 32, 64]) {
-    const n = Math.round(rem * d);
-    if (Math.abs(rem - n / d) < 1/128) {
-      let nn = n, dd = d;
-      while (nn % 2 === 0 && dd > 1) { nn /= 2; dd /= 2; }
-      return whole > 0 ? `${whole}-${nn}/${dd}"` : `${nn}/${dd}"`;
-    }
-  }
-  return `${toFrac16(inches)}"`;
-}
 // Map actual plywood thickness to standard nominal size label
-function nominalSize(t) {
-  if (Math.abs(t - 0.25) < 0.05) return '1/4"';
-  if (Math.abs(t - 0.5) < 0.05) return '1/2"';
-  if (Math.abs(t - 0.75) < 0.1) return '3/4"'; // covers 23/32" (0.71875)
-  return fmtDim(t);
+function nominalSize(t, units = "in") {
+  return formatLength(nominalThickness(t), units);
 }
 
 // ─── Panel generation (multi-group, always pocket hole) ───
 function generatePanelList({ cutScope, cabGroups, fullTop, fullBack, fullBackCov, backStockT, stringerTopW, stringerBackW, stockT, kerf }) {
   const panels = [];
-  const isInset = backStockT >= 0.7; // only 3/4" backs are inset
+  const back = fullBack ? defaultBackFit(backStockT) : "rails";
+  const isInset = back === "inset";
 
   for (let gi = 0; gi < cabGroups.length; gi++) {
     const grp = cabGroups[gi];
@@ -77,16 +38,15 @@ function generatePanelList({ cutScope, cabGroups, fullTop, fullBack, fullBackCov
     const { h: spaceH, d: depth, qty, mult = 1 } = grp;
     const divide = qty || 1;
     const totalCabs = divide * mult;
-    const boxDepth = fullBack && !isInset ? depth - backStockT : depth;
-    const deckDepth = fullBack ? depth - backStockT : depth;
+    const { sideDepth: boxDepth, deckDepth } = cabinetDepths(depth, back, fullBack ? backStockT : stockT);
     const crossH = spaceH;
 
-    const layout = frontLayout(grp);
+    const layout = frontLayout(grp,undefined,stockT);
     const measured = measuredWidths(grp);
     if (layout?.error || measured?.error) continue;
     const faces = facesToCut(layout, cutScope);
     const cabinetFaces = Array.from({length:divide}, (_,col) => faces.filter(face=>face.col === col));
-    const boxes = cutScope !== "all" ? [] : Array.from({length:divide}, (_,col) => drawerBox(grp,stockT,backStockT,fullBack,col,layout));
+    const boxes = !["all","boxes"].includes(cutScope) ? [] : Array.from({length:divide}, (_,col) => drawerBox(grp,stockT,backStockT,fullBack,col,layout));
     for (let i = 0; i < totalCabs; i++) {
       const c = `${grpLabel}${i + 1}`; // A1, A2, B1, B2...
 
@@ -98,14 +58,14 @@ function generatePanelList({ cutScope, cabGroups, fullTop, fullBack, fullBackCov
         panels.push({ label: `${c}-${face.id}-Face`, cab: c, type: "face",
           ripDim: face.cutH, crossDim: face.cutW, thickness: stockT });
       }
-      if (cutScope !== "all") continue;
       if (box?.rows) {
         for (let n = 1; n <= box.count; n++) {
           for (const [part, ripDim, crossDim, thickness] of box.rows[n-1]) {
-            panels.push({ label: `${c}-${cabinetFaces[col][n-1]?.id ?? `D${n}`}-${part}`, cab: c, type: "drawer", ripDim, crossDim, thickness });
+            panels.push({ label: `${c}-${(layout?.faces ?? []).filter(f=>f.col===col)[n-1]?.id ?? `D${n}`}-${part}`, cab: c, type: "drawer", tapeIncrement:grp.boxPlan ? boxTapeIncrement(grp) : undefined, ripDim, crossDim, thickness });
           }
         }
       }
+      if (cutScope !== "all") continue;
       panels.push({ ripDim: boxDepth, crossDim: crossH, label: `${c}-SL`, type: "side", thickness: stockT, cab: c });
       panels.push({ ripDim: boxDepth, crossDim: crossH, label: `${c}-SR`, type: "side", thickness: stockT, cab: c });
       panels.push({ ripDim: deckDepth, crossDim: tbW, label: `${c}-Bot`, type: "topbot", thickness: stockT, cab: c });
@@ -113,8 +73,8 @@ function generatePanelList({ cutScope, cabGroups, fullTop, fullBack, fullBackCov
       if (fullTop) {
         panels.push({ ripDim: deckDepth, crossDim: tbW, label: `${c}-Top`, type: "topbot", thickness: stockT, cab: c });
       } else {
-        panels.push({ ripDim: rd16(stringerTopW), crossDim: tbW, label: `${c}-TSF`, type: "stringer", thickness: stockT, cab: c });
-        panels.push({ ripDim: rd16(stringerTopW), crossDim: tbW, label: `${c}-TSB`, type: "stringer", thickness: stockT, cab: c });
+        panels.push({ ripDim: stringerTopW, crossDim: tbW, label: `${c}-TSF`, type: "stringer", thickness: stockT, cab: c });
+        panels.push({ ripDim: stringerTopW, crossDim: tbW, label: `${c}-TSB`, type: "stringer", thickness: stockT, cab: c });
       }
 
       if (fullBack) {
@@ -123,8 +83,8 @@ function generatePanelList({ cutScope, cabGroups, fullTop, fullBack, fullBackCov
         const backH = fullBackCov ? spaceH : rd16(spaceH - kerf / 2);
         panels.push({ ripDim: backH, crossDim: backW, label: `${c}-Bk`, type: "back", thickness: backStockT, cab: c, inset: isInset });
       } else {
-        panels.push({ ripDim: rd16(stringerBackW), crossDim: tbW, label: `${c}-BST`, type: "stringer", thickness: stockT, cab: c });
-        panels.push({ ripDim: rd16(stringerBackW), crossDim: tbW, label: `${c}-BSB`, type: "stringer", thickness: stockT, cab: c });
+        panels.push({ ripDim: stringerBackW, crossDim: tbW, label: `${c}-BST`, type: "stringer", thickness: stockT, cab: c });
+        panels.push({ ripDim: stringerBackW, crossDim: tbW, label: `${c}-BSB`, type: "stringer", thickness: stockT, cab: c });
       }
     }
   }
@@ -158,6 +118,7 @@ function getTheme(mode) {
 const assemblyGuides = new Set(["depth","boxDepth","boxHeight","boxRows","boxRow","clearance","stock","thinStock","top","back","topRail","backRail"]);
 
 function CabinetReference({ isBP, depth, spaceH, cabinetW, fontFam, fullTop, fullBack, drawerHeights = [], guide, guideRow, boxDepth }) {
+  const {format:fmtRaw}=useShopUnits();
   const f = fmtRaw;
   const w = 180, h = 140;
   const dimCol = isBP ? "rgba(200,220,255,0.5)" : "#888";
@@ -257,10 +218,7 @@ function CabinetReference({ isBP, depth, spaceH, cabinetW, fontFam, fullTop, ful
         {guide==="clearance" && <path d={`M${bx+2},${by+3}v${bh-6} M${bx+bw-2},${by+3}v${bh-6}`} />}
         {guide==="stock" && <path d={`M${bx},${by}l${dx},${dy}v${bh}l${-dx},${-dy}z`} />}
         {guide==="top" && <path d={`M${bx},${by}h${bw}l${dx},${dy}h${-bw}z`} />}
-        {guide==="thinStock" && <>
-          <path d={`M${bx+4},${by+bh-10}h${bw-8}${depthEdge}h${8-bw}z`} />
-          {fullBack && <rect x={bx+dx} y={by+dy} width={bw} height={bh} />}
-        </>}
+        {guide==="thinStock" && <path d={`M${bx+4},${by+bh-10}h${bw-8}${depthEdge}h${8-bw}z`} />}
         {guide==="topRail" && <><path d={`M${bx},${by}h${bw}l4,-3h${-bw}z`}/>
           <path d={`M${bx+dx},${by+dy}h${bw}l-4,3h${-bw}z`}/></>}
         {guide==="backRail" && <><rect x={bx+dx} y={by+dy} width={bw} height={8}/>
@@ -293,8 +251,15 @@ function VDim({ x, y1, y2, label, color, fontFam, right = true }) {
   </g>);
 }
 
+// Shared strips keep exact labels when their parts request different tape marks.
+function stripIncrement(strip) {
+  const first=strip.panels[0]?.tapeIncrement;
+  return strip.panels.every(part=>part.tapeIncrement===first) ? first : 0;
+}
+
 // ─── Rip Step ───
 function RipStep({ sheet, sheetNum, scale, theme }) {
+  const {format:fmtRaw,formatCut}=useShopUnits();
   const { isBP, bg, border, dim, fontFam, rip, wasteFill, waste, wasteText, type } = theme;
   const f = fmtRaw;
   const sW = sheet.run;
@@ -337,7 +302,7 @@ function RipStep({ sheet, sheetNum, scale, theme }) {
             <rect x={0} y={sheet.usedH*scale} width={svgW} height={wasteShow} fill={wasteFill} stroke={waste} strokeWidth={0.5} strokeDasharray="4,3" />
             <text x={svgW/2} y={sheet.usedH*scale+wasteShow/2} textAnchor="middle" dominantBaseline="middle" fill={wasteText} fontSize={8} fontFamily={fontFam}>{f(wasteH)} offcut</text>
           </g>)}
-          {sheet.strips.map((strip, si) => <VDim key={`vd-${si}`} x={svgW} y1={strip.y*scale} y2={(strip.y+strip.ripDim)*scale} label={f(strip.ripDim)} color={dim} fontFam={fontFam} />)}
+          {sheet.strips.map((strip, si) => <VDim key={`vd-${si}`} x={svgW} y1={strip.y*scale} y2={(strip.y+strip.ripDim)*scale} label={formatCut(strip.ripDim,stripIncrement(strip))} color={dim} fontFam={fontFam} />)}
           {wasteH > 0.5 && <VDim x={svgW} y1={sheet.usedH*scale} y2={sheet.usedH*scale+wasteShow} label={f(wasteH)} color={wasteText} fontFam={fontFam} />}
           <HDim x1={0} x2={svgW} y={croppedH} label={sheetLabel} color={dim} fontFam={fontFam} />
         </g>
@@ -348,6 +313,7 @@ function RipStep({ sheet, sheetNum, scale, theme }) {
 
 // ─── Crosscut Step ───
 function CrosscutStep({ strip, sheetWidth, kerf, scale, theme }) {
+  const {format:fmtRaw,formatCut}=useShopUnits();
   const { bg, border, dim, fontFam, waste, wasteFill, wasteText, type } = theme;
   const f = fmtRaw;
   const usedW = strip.usedLen;
@@ -382,13 +348,13 @@ function CrosscutStep({ strip, sheetWidth, kerf, scale, theme }) {
               ) : (
                 <text x={cx} y={cy} textAnchor="middle" dominantBaseline="middle" fill={tc.text} fontSize={labelFs} fontWeight="600" fontFamily={fontFam}>{p.label}</text>
               )}
-              {showDimAbove && <HDim x1={px} x2={px+pw} y={0} label={f(p.crossDim)} color={tc.stroke} fontFam={fontFam} below={false} />}
+              {showDimAbove && <HDim x1={px} x2={px+pw} y={0} label={formatCut(p.crossDim,p.tapeIncrement)} color={tc.stroke} fontFam={fontFam} below={false} />}
             </g>);
           })}
           {/* If panels too narrow for individual dims, show one combined label */}
           {strip.panels.length > 0 && strip.panels.every(p => p.crossDim === strip.panels[0].crossDim) && strip.panels[0].crossDim * scale < 45 && (
             <text x={strip.usedLen * scale / 2} y={-8} textAnchor="middle" fill={tc.stroke} fontSize={9} fontFamily={fontFam}>
-              {strip.panels.length}× {f(strip.panels[0].crossDim)} ea
+              {strip.panels.length}× {formatCut(strip.panels[0].crossDim,stripIncrement(strip))} ea
             </text>
           )}
           {wasteLen > 0.5 && (() => {
@@ -407,7 +373,7 @@ function CrosscutStep({ strip, sheetWidth, kerf, scale, theme }) {
               )}
             </g>);
           })()}
-          <VDim x={0} y1={0} y2={stripH} label={f(strip.ripDim)} color={dim} fontFam={fontFam} right={false} />
+          <VDim x={0} y1={0} y2={stripH} label={formatCut(strip.ripDim,stripIncrement(strip))} color={dim} fontFam={fontFam} right={false} />
           <HDim x1={0} x2={stripW} y={stripH} label={`${f(usedW)} of ${f(sheetWidth)}`} color={dim} fontFam={fontFam} />
         </g>
       </svg>
@@ -416,38 +382,46 @@ function CrosscutStep({ strip, sheetWidth, kerf, scale, theme }) {
 }
 
 // ─── Sheet Steps (2-col layout) ───
-function dimensionRuns(items, dimension) {
+function dimensionRuns(items, dimension, formatCut) {
   const runs = [];
   for (const item of items) {
     const last = runs.at(-1);
-    if (last?.size === item[dimension]) last.count++;
-    else runs.push({size:item[dimension], count:1});
+    const increment=item.panels ? stripIncrement(item) : item.tapeIncrement;
+    if (last?.size === item[dimension] && last.increment===increment) last.count++;
+    else runs.push({size:item[dimension], increment,count:1});
   }
-  return runs.map(({size,count}, i) => <span key={i}>{i > 0 && " · "}<span className="measurement">{count} × {fmtRaw(size)}</span></span>);
+  return runs.map(({size,count,increment}, i) => <span key={i}>{i > 0 && " · "}<span className="measurement">{count} × {formatCut(size,increment)}</span></span>);
 }
 
 function SheetSteps({ sheet, sheetNum, sheetLabel, scale, theme }) {
+  const {format:fmtRaw,units}=useShopUnits();
+  const cutLabel=(size,increment)=>cutTicketLength(size,units,increment);
   const sn = sheet.isScrap ? `S${sheetNum}` : sheetNum;
   const trimmed = sheet.run < sheet.maxW;
   const first = sheet.crossFirst ? "Crosscut" : "Rip";
   const second = sheet.crossFirst ? "Rip" : "Crosscut";
-  const total = sheet.maxW * sheet.maxH;
+  const total = sheet.rawW * sheet.rawH;
+  const firstStep = sheet.edgeTrim ? 2 : 1;
   const atEdge = (used, capacity) => Math.abs(used - capacity) < 1e-8;
-  const ripCuts = sheet.strips.length - Number(atEdge(sheet.usedH,sheet.maxH));
+  const ripCuts = passes(sheet.strips.length,sheet.usedH,sheet.maxH);
   return <article className="print-sheet">
-    <header className="sheet-heading"><h3>{sheetLabel || `Sheet ${sheetNum}`}</h3><span>{sheet.isScrap ? sheet.scrapLabel : nominalSize(sheet.thickness) + " plywood"} · {sheet.panels.length} {sheet.panels.length === 1 ? "part" : "parts"} · <b>{sheet.cuts} saw {sheet.cuts === 1 ? "cut" : "cuts"}</b> · {(100*sheet.partArea/total).toFixed(1)}% fill</span></header>
+    <header className="sheet-heading"><h3>{sheetLabel || `Sheet ${sheetNum}`}</h3><span>{sheet.isScrap ? sheet.scrapLabel : formatLength(sheet.thickness,units) + " plywood"} · {sheet.panels.length} {sheet.panels.length === 1 ? "part" : "parts"} · <b>{sheet.cuts} saw {sheet.cuts === 1 ? "cut" : "cuts"}</b> · {(100*sheet.partArea/total).toFixed(1)}% fill</span></header>
     <div className="sheet-overview"><div className="sheet-instructions">
-      {trimmed && <section><h4>Step 1 · {second} the full sheet</h4><p className="cut-measure">Keep <SizePair width={sheet.run} height={sheet.maxH}/></p>
+      {sheet.edgeTrim > 0 && <section><h4>Step 1 · Square all four edges</h4>
+        <p>Start with <SizePair width={sheet.rawW} height={sheet.rawH}/> (along × across grain).</p>
+        <p>4 cuts · Remove {fmtRaw(sheet.edgeTrim)} per edge, including kerf.</p>
+        <p className="cut-measure">Keep <SizePair width={sheet.rawW - 2*sheet.edgeTrim} height={sheet.rawH - 2*sheet.edgeTrim}/></p></section>}
+      {trimmed && <section><h4>Step {firstStep} · {second} the full sheet</h4><p className="cut-measure">Keep <SizePair width={sheet.run} height={sheet.maxH}/></p>
         <p>1 cut · Measure {fmtRaw(sheet.run)} along the {fmtRaw(sheet.maxW)} edge.</p></section>}
-      <section><h4>Step {trimmed ? 2 : 1} · {ripCuts ? first + " the strips" : "Use the full width"}</h4><p className="cut-measure">{dimensionRuns(sheet.strips, "ripDim")}</p>
+      <section><h4>Step {firstStep + Number(trimmed)} · {ripCuts ? first + " the strips" : "Use the full width"}</h4><p className="cut-measure">{dimensionRuns(sheet.strips, "ripDim",cutLabel)}</p>
         <p>{ripCuts} {ripCuts === 1 ? "cut" : "cuts"}{atEdge(sheet.usedH,sheet.maxH) && " · Keep the last strip at its remaining width."}</p>
       </section></div>
       <RipStep sheet={sheet} sheetNum={sn} scale={scale} theme={theme} /></div>
     <div className="sheet-steps">
       {sheet.strips.map((strip, si) => <section key={si}>
-        <h4>Step {si + (trimmed ? 3 : 2)} · {strip.panels.length === 1 && atEdge(strip.usedLen,sheet.run) ? "Label" : second} strip {sn}-{String.fromCharCode(65 + si)}</h4>
-        <p className="cut-measure">{dimensionRuns(strip.panels, "crossDim")}</p>
-        <p>{strip.panels.length - Number(atEdge(strip.usedLen,sheet.run))} {(strip.panels.length - Number(atEdge(strip.usedLen,sheet.run))) === 1 ? "cut" : "cuts"}{atEdge(strip.usedLen,sheet.run) && " · Keep the last part at its remaining length."}</p>
+        <h4>Step {si + firstStep + Number(trimmed) + 1} · {strip.panels.length === 1 && atEdge(strip.usedLen,sheet.run) ? "Label" : second} strip {sn}-{String.fromCharCode(65 + si)}</h4>
+        <p className="cut-measure">{dimensionRuns(strip.panels, "crossDim",cutLabel)}</p>
+        <p>{passes(strip.panels.length,strip.usedLen,sheet.run)} {(passes(strip.panels.length,strip.usedLen,sheet.run)) === 1 ? "cut" : "cuts"}{atEdge(strip.usedLen,sheet.run) && " · Keep the last part at its remaining length."}</p>
         <CrosscutStep strip={strip} sheetWidth={sheet.run} kerf={sheet.kerf} scale={scale} theme={theme} />
       </section>)}
     </div>
@@ -456,6 +430,7 @@ function SheetSteps({ sheet, sheetNum, sheetLabel, scale, theme }) {
 
 // ─── Cut List (summary + per-cabinet) ───
 function CutList({ panels }) {
+  const {format}=useShopUnits();
   const [view, setView] = useState("cabinet");
   const typeLabels = { face: "Front", drawer: "Drawer", side: "Side", topbot: "Top/Bot", back: "Back", stringer: "Stringer" };
   const byCab = {};
@@ -463,8 +438,8 @@ function CutList({ panels }) {
 
   const types = {};
   panels.forEach((p) => {
-    const key = `${p.crossDim.toFixed(3)}x${p.ripDim.toFixed(3)}_${p.type}_${p.thickness}`;
-    if (!types[key]) types[key] = { crossDim: p.crossDim, ripDim: p.ripDim, type: p.type, count: 0, thickness: p.thickness };
+    const key = `${p.crossDim.toFixed(9)}x${p.ripDim.toFixed(9)}_${p.type}_${p.thickness}_${p.tapeIncrement ?? ""}`;
+    if (!types[key]) types[key] = { crossDim: p.crossDim, ripDim: p.ripDim, type: p.type, count: 0, thickness: p.thickness, tapeIncrement:p.tapeIncrement };
     types[key].count++;
   });
   const summaryRows = Object.values(types).sort((a, b) => b.crossDim * b.ripDim - a.crossDim * a.ripDim);
@@ -479,7 +454,7 @@ function CutList({ panels }) {
         <div className="cabinet-ledger">
           {Object.entries(byCab).map(([cab, parts]) => <section key={cab}>
             <h3>Cabinet {cab}</h3>
-            {parts.map(part => <p key={part.label}><b>{part.label}</b> — <SizePair width={part.crossDim} height={part.ripDim}/></p>)}
+            {parts.map(part => <p key={part.label}><b>{part.label}</b> — <SizePair width={part.crossDim} height={part.ripDim} increment={part.tapeIncrement}/></p>)}
           </section>)}
         </div>
       ) : (
@@ -488,8 +463,8 @@ function CutList({ panels }) {
           <tbody>{summaryRows.map((r, i) => (
             <tr key={i}>
               <td>{typeLabels[r.type] || r.type}</td>
-              <td><SizePair width={r.crossDim} height={r.ripDim}/></td>
-              <td>{nominalSize(r.thickness)}</td>
+              <td><SizePair width={r.crossDim} height={r.ripDim} increment={r.tapeIncrement}/></td>
+              <td>{format(r.thickness)}</td>
               <td>{r.count}</td>
               <td>{((r.crossDim * r.ripDim * r.count) / 144).toFixed(2)}</td>
             </tr>
@@ -501,6 +476,7 @@ function CutList({ panels }) {
 }
 
 function ShopChecklist({ panels, projectName, scope, groups }) {
+  const {units}=useShopUnits();
   const cabinets = new Map();
   groups.forEach((group,index) => {
     const letter = String.fromCharCode(65+index);
@@ -512,7 +488,8 @@ function ShopChecklist({ panels, projectName, scope, groups }) {
   return <section className="shop-checklist print-only" aria-label="Shop cutting checklist">
     <h2>Cut checklist</h2>
     <p>{projectName && projectName !== "Untitled" && projectName + " · "}{CUT_SCOPES[scope]} · {panels.length} {panels.length === 1 ? "piece" : "pieces"}</p>
-    {groups.map((group,index) => group.fronts && <div className="checklist-fit" key={group.id}>
+    {units==="in" && panels.some(p=>p.tapeIncrement && [p.ripDim,p.crossDim].some(v=>tapeLength(v,units,p.tapeIncrement).startsWith("≈"))) && <p>Drawer boxes · ≈ indicates a rounded tape mark. Parentheses give the calculated cut.</p>}
+    {scope!=="boxes" && groups.map((group,index) => group.fronts && <div className="checklist-fit" key={group.id}>
       Group {String.fromCharCode(65+index)} fronts · {group.fronts.increment ?
         `Nearest 1/${group.fronts.increment}″ · ${fitLabel(group.fronts.fitPolicy,group.fronts.increment)}` : "Exact cuts"}
     </div>)}
@@ -520,30 +497,31 @@ function ShopChecklist({ panels, projectName, scope, groups }) {
       <tbody>{panels.map(part => <tr key={part.label}>
         <td><input type="checkbox" aria-label={`Cut ${part.label}`}/></td><th scope="row">{part.label}</th>
         <td>{cabinets.get(part.cab).opening}</td><td>{cabinets.get(part.cab).cabinet}</td>
-        <td>{fmtRaw(part.crossDim)}</td><td>{fmtRaw(part.ripDim)}</td><td>{fmtRaw(part.thickness)}</td>
+        <td>{cutTicketLength(part.crossDim,units,part.tapeIncrement)}</td><td>{cutTicketLength(part.ripDim,units,part.tapeIncrement)}</td><td>{formatLength(part.thickness,units)}</td>
       </tr>)}</tbody>
     </table>
   </section>;
 }
 
-function parseScrapInches(value) {
-  const text = value.trim();
-  if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return Number(text);
-  const fraction = text.match(/^(?:(\d+)[ -]+)?(\d+)\/(\d+)$/);
-  if (!fraction || Number(fraction[3]) === 0) return NaN;
-  return Number(fraction[1] ?? 0) + Number(fraction[2]) / Number(fraction[3]);
-}
-
 // ─── Scrap Inventory ───
-function ScrapInventoryUI({ scrap, setScrap, waste, stockT }) {
-  const f = fmtRaw;
+function ScrapMeasure({label, units, value, set, placeholder}) {
+  return <div className="inch-entry">
+    <label>{label} ({units})<input type="text" inputMode={units==="mm" ? "decimal" : "text"} placeholder={placeholder} value={value}
+      onChange={e=>set(e.target.value)} onFocus={selectOnFocus} required /></label>
+    {units==="in" && <InchPicker label={label} text={value} onPick={set} min={1/256}/>}
+  </div>;
+}
+function ScrapInventoryUI({ scrap, setScrap, waste, stockT,materials }) {
+  const {units,format:f}=useShopUnits();
+  const [selectedStock,setSelectedStock]=useState(null);
+  const thickness=materials.includes(selectedStock) ? selectedStock : materials.includes(stockT) ? stockT : materials[0] ?? stockT;
   const [addW, setAddW] = useState("");
   const [addH, setAddH] = useState("");
-  const w = parseScrapInches(addW), h = parseScrapInches(addH);
+  const w = parseLength(addW,units), h = parseLength(addH,units);
   const validScrap = [w,h].every(n => Number.isFinite(n) && n > 0);
   const addCustom = () => {
     if (validScrap) {
-      setScrap((s) => [...s, { id: Date.now(), thickness: stockT, w, h, label: `Custom ${s.length + 1}`, source: "Manual" }]);
+      setScrap((s) => [...s, { id: Date.now(), thickness, w, h, label: `Custom ${s.length + 1}`, source: "Manual" }]);
       setAddW(""); setAddH("");
     }
   };
@@ -571,15 +549,16 @@ function ScrapInventoryUI({ scrap, setScrap, waste, stockT }) {
       )}
       {scrap.length > 0 && <div className="saved-scrap"><h3>Saved pieces</h3>
         <ul>{scrap.map(s => <li key={s.id}>
-          <span><b>{s.label}</b> · <SizePair width={s.w} height={s.h}/> · {f(s.thickness ?? stockT)} stock</span>
+          <span><b>{s.label}</b> · <SizePair width={s.w} height={s.h}/> · {formatLength(s.thickness ?? stockT,units)} stock</span>
           {s.planned && <button onClick={() => setScrap(pieces=>pieces.map(p => p.id===s.id ? {...p,planned:false} : p))}>Mark as on hand</button>}
           <button aria-label={`Remove ${s.label} from inventory`} onClick={() => setScrap(inv => inv.filter(x => x.id !== s.id))}>Remove</button>
         </li>)}</ul>
       </div>}
       <form className="scrap-entry" onSubmit={event => { event.preventDefault(); addCustom(); }}>
-        <fieldset><legend>Add {nominalSize(stockT)} scrap</legend><div>
-          <label>Along grain (in)<input type="text" placeholder="36 3/16" value={addW} onChange={e => setAddW(e.target.value)} onFocus={selectOnFocus} required /></label>
-          <label>Across grain (in)<input type="text" placeholder="20" value={addH} onChange={e => setAddH(e.target.value)} onFocus={selectOnFocus} required /></label>
+        <fieldset><legend>Add {units==="mm" ? f(thickness) : nominalSize(thickness)} scrap</legend><div>
+          {materials.length>1 && <label>Actual scrap thickness<select value={thickness} onChange={e=>setSelectedStock(+e.target.value)}>{materials.map(t=><option key={t} value={t}>{f(t)}</option>)}</select></label>}
+          <ScrapMeasure label="Along grain" units={units} placeholder={units==="mm" ? "920" : "36 3/16"} value={addW} set={setAddW}/>
+          <ScrapMeasure label="Across grain" units={units} placeholder="20" value={addH} set={setAddH}/>
           <button type="submit" disabled={!validScrap}>Add</button>
         </div></fieldset>
       </form>
@@ -587,7 +566,7 @@ function ScrapInventoryUI({ scrap, setScrap, waste, stockT }) {
   );
 }
 
-// ─── Fractional input (whole + 1/16 fraction) ───
+// ─── Fractional input (whole + 1/64 fraction) ───
 function WholeNumber({ value, onChange, ...props }) {
   const [empty,setEmpty] = useState(false);
   return <input {...props} type="number" inputMode="numeric" value={empty ? "" : value}
@@ -598,17 +577,19 @@ function WholeNumber({ value, onChange, ...props }) {
     }} />;
 }
 
-function FracInput({ value, onChange, label, min = 0, max = 200, fine = false, guide }) {
-  const fractions = fine ? FRACS64 : FRACS16;
-  const labels = fine ? FRAC64_LABELS : FRAC16_LABELS;
-  const whole = Math.floor(value);
-  const fraction = nearestFrac(value - whole, fractions);
+function FracInput({ value, onChange, label, min = 0, max = 200, guide }) {
+  const {units}=useShopUnits();
+  if(units==="mm" || Math.abs(value*64-Math.round(value*64))>1e-8)
+    return <LengthField key={units} {...{label,value,onChange,min,max,guide}}/>;
+  const ticks = Math.round(value * 64);
+  const whole = Math.floor(ticks / 64);
+  const fraction = ticks % 64;
   const set = next => onChange(Math.min(max, Math.max(min, next)));
   return <fieldset className="measure" data-guide={guide} data-caption={label}><legend>{label} <span>(in)</span></legend><div>
     <WholeNumber aria-label={label + " whole inches"} value={whole} min="0" max={max}
-      onChange={n => set(Math.max(0,n) + fractions[fraction])} />
-    <select aria-label={label + " fraction"} value={fraction} onChange={e => set(whole + fractions[+e.target.value])}>
-      {labels.map((l,i) => <option key={i} value={i}>{i ? l : "—"}</option>)}
+      onChange={n => set(Math.max(0,n) + fraction/64)} />
+    <select aria-label={label + " fraction"} value={fraction} onChange={e => set(whole + Number(e.target.value)/64)}>
+      {inchMarks.map((l,i) => <option key={i} value={i}>{i ? l : "—"}</option>)}
     </select></div></fieldset>;
 }
 
@@ -625,11 +606,14 @@ function CountInput({ label, value, onChange, max, guide }) {
       onChange={n => (atFocus.current ?? onChange)(Math.min(max, Math.max(1,n)))} /></label>;
 }
 
-function SizePair({ width, height }) {
+function SizePair({ width, height,increment }) {
+  const {units}=useShopUnits();
+  const fmtRaw=n=>cutTicketLength(n,units,increment);
   return <><span className="measurement">{fmtRaw(width)}</span> × <span className="measurement">{fmtRaw(height)}</span></>;
 }
 
 function FrontSchedule({ layout, copies, stock, cutScope }) {
+  const {format:fmtRaw}=useShopUnits();
   const faces = facesToCut(layout,cutScope);
   if (!faces.length) return null;
   return <div className="front-schedule">
@@ -643,6 +627,7 @@ function FrontSchedule({ layout, copies, stock, cutScope }) {
 }
 
 function DrawerSizing({ mode, count, targets, fitted, fallback, onMode, onTargets, boxes = false }) {
+  const {format:fmtRaw}=useShopUnits();
   if (count < 2) return null;
   const requested = Array.from({length:count}, (_,i) => targets?.[i] ?? fitted?.[i] ?? fallback);
   const labels = [["golden","Golden ratio"],["same","Same"],["custom","Custom"]];
@@ -656,7 +641,7 @@ function DrawerSizing({ mode, count, targets, fitted, fallback, onMode, onTarget
       <p>{boxes ? "Enter side heights. They fit to the total set by the average side height and the cabinet opening." :
         "Enter finished heights, top to bottom. Fitted heights share any excess or shortfall after gaps."}</p>
       <div className="target-rows">{requested.map((value,i) => <div key={i} data-row={i} data-guide={boxes ? "boxRow" : "row"} data-caption={`Row ${i+1} · ${boxes ? "Box side height" : "Finished face height"}`}>
-        <FracInput fine={!boxes} label={`Row ${i+1} requested`} value={value}
+        <FracInput label={`Row ${i+1} requested`} value={value}
           onChange={v => onTargets(requested.map((h,j) => i === j ? v : h))} />
         {fitted && <div className="fitted-height"><span>Fitted</span><b>{fmtRaw(fitted[i])}</b></div>}
       </div>)}</div>
@@ -665,7 +650,16 @@ function DrawerSizing({ mode, count, targets, fitted, fallback, onMode, onTarget
   </div>;
 }
 
-function FaceEditor({ cutScope, group, groupLetter, stock, onChange, col, selectBay, layout, guide, caption, guideCol, guideRow, drawingRef }) {
+function SetupDisclosure({reveal,className,children}) {
+  const details=useRef(null);
+  useEffect(()=>{
+    if (reveal) details.current.open=true;
+  },[reveal]);
+  return <details ref={details} className={className}>{children}</details>;
+}
+
+function FaceEditor({ resizeRows,plan, onPlan, cutScope, group, groupLetter, stock, onChange, col, selectBay, layout, guide, caption, guideCol, guideRow, drawingRef }) {
+  const {format:fmtRaw}=useShopUnits();
   const f = group.fronts;
   const bays = baySettings(group);
   const bay = bays[col];
@@ -677,6 +671,7 @@ function FaceEditor({ cutScope, group, groupLetter, stock, onChange, col, select
   const choose = (column, index = 0) => { selectBay(column); setRow(index); };
   const detailCol = guide.kind === "column" ? guideCol : col;
   const detailRow = guide.kind === "row" ? guideRow : row;
+  const editingRow=Math.min(row,bay.heights.length-1);
   const drawing = layout.preview ?? layout;
   const conflicts = layout.preview?.precision.conflicts ?? [];
   const cabinetFaces = drawing.faces?.filter(p => p.col === detailCol) ?? [];
@@ -700,15 +695,30 @@ function FaceEditor({ cutScope, group, groupLetter, stock, onChange, col, select
       target.focus();
     });
   }
+  const boxOnly=cutScope==="boxes" && !!group.boxPlan;
+  const picker=bays.length > 4 ? <label className="cabinet-picker count" data-guide="column" data-caption="Selected cabinet">Select cabinet
+      <select value={col} onChange={e=>choose(Number(e.target.value))}>{bays.map((b,i)=>
+        <option key={i} value={i}>Cabinet {i+1} · {cabinetLabel(b,i)}</option>)}</select>
+    </label> : <nav className="bay-picker" aria-label={`Select cabinet in Group ${groupLetter}`}>{bays.map((b,i) =>
+      <button key={i} data-guide="column" data-column={i} data-caption={`Cabinet ${i+1}`} aria-pressed={i === col} onClick={() => choose(i)}>Cabinet {i+1}<small>{cabinetLabel(b,i)}</small></button>)}</nav>;
+  const boxEditor=group.boxPlan && ["all","boxes"].includes(cutScope) && bay.kind==="drawers" &&
+      <BoxEditor key={col} group={group} col={col} row={editingRow} count={bay.heights.length} plan={plan}
+        onPlan={onPlan} onPick={v=>choose(col,v)}/>;
+  const LayoutPanel=boxOnly ? SetupDisclosure : Fragment;
   return <section id={`fronts-${group.id}`} className="faces" aria-label={`Cabinet layout for Group ${groupLetter}`}>
+    {boxOnly && <>{picker}{boxEditor}
+      {bay.kind!=="drawers" && <p>This cabinet has {bay.kind==="door" ? "a door" : "an open bay"}. Choose a drawer cabinet or change the front type below.</p>}
+    </>}
+    <LayoutPanel {...(boxOnly ? {className:"shop-disclosure face-layout-settings",reveal:!!layout.error || bay.kind!=="drawers"} : {})}>
+      {boxOnly && <summary>Drawer faces &amp; layout <small>{cabinetLabel(bay,col)}</small></summary>}
     <header className="faces-heading"><h4>Front fit</h4><span>All cabinets in Group {groupLetter}</span></header>
     <details className="face-sizing" id={`fronts-${group.id}-gaps`} open={location.hash === `#fronts-${group.id}-gaps` || undefined}><summary><span>Gaps & banding</span><small>{f.gap===f.perimeter ? `${fmtRaw(f.gap)} gaps` : `${fmtRaw(f.gap)} between fronts · ${fmtRaw(f.perimeter)} outside`} · {fmtRaw(layout.band ?? (f.band === "custom" ? f.measured : bandPresets[f.band]))} banding per edge</small></summary>
-      <div className="fields"><FracInput fine guide="gap" label="Gap between fronts" value={f.gap} onChange={v => set("gap",v)} />
-        <FracInput fine guide="perimeter" label="Outer gap per edge" value={f.perimeter} onChange={v => set("perimeter",v)} />
+      <div className="fields"><FracInput guide="gap" label="Gap between fronts" value={f.gap} onChange={v => set("gap",v)} />
+        <FracInput guide="perimeter" label="Outer gap per edge" value={f.perimeter} onChange={v => set("perimeter",v)} />
         <label className="count" data-guide="band" data-caption="Banding + glue per edge">Banding + glue per edge<select value={f.band} onChange={e => set("band",e.target.value)}>
           <option value="pvc">PVC + glue · 1/16″</option><option value="iron">Iron-on · 1/32″</option>
           <option value="custom">Measured thickness…</option><option value="bare">Bare edges · 0″</option></select></label>
-        {f.band === "custom" && <FracInput fine guide="band" label="Measured buildup" value={f.measured} onChange={v => set("measured",v)} />}
+        {f.band === "custom" && <FracInput guide="band" label="Measured buildup" value={f.measured} onChange={v => set("measured",v)} />}
       </div></details>
     {layout.error && !layout.preview && !measuredWidths(group)?.error && <div className="front-fit-error">
       <p role="alert">{layout.error}</p>
@@ -716,14 +726,10 @@ function FaceEditor({ cutScope, group, groupLetter, stock, onChange, col, select
         perimeter:"Adjust outer gap", band:"Review banding", rows:`Edit cabinet ${layout.col+1} drawer count`, layout:"Review cabinet widths"
       }[layout.field]}</button>}
     </div>}
-    <FrontPrecision group={group} layout={layout} onChange={onChange} format={fmtRaw}/>
+    <FrontPrecision caseStock={stock} group={group} layout={layout} onChange={onChange} format={fmtRaw}/>
     <header className="faces-heading cabinet-fronts-heading"><h4>Cabinet fronts</h4>
       <a href={`#fronts-${group.id}-precision`} aria-label={`Change front cut precision for Group ${groupLetter}`}>Precision · {f.increment ? `1/${f.increment}″` : "Exact"}</a></header>
-    {bays.length > 4 ? <label className="cabinet-picker count" data-guide="column" data-caption="Selected cabinet">Select cabinet
-      <select value={col} onChange={e=>choose(Number(e.target.value))}>{bays.map((b,i)=>
-        <option key={i} value={i}>Cabinet {i+1} · {cabinetLabel(b,i)}</option>)}</select>
-    </label> : <nav className="bay-picker" aria-label={`Select cabinet in Group ${groupLetter}`}>{bays.map((b,i) =>
-      <button key={i} data-guide="column" data-column={i} data-caption={`Cabinet ${i+1}`} aria-pressed={i === col} onClick={() => choose(i)}>Cabinet {i+1}<small>{cabinetLabel(b,i)}</small></button>)}</nav>}
+    {!boxOnly && picker}
     <div className="face-workbench">
       {drawing.bays && <div className="front-drawing"><div className="drafting-surface">
         <div className="drawing-caption"><span role="status">{guide.kind && !assemblyGuides.has(guide.kind) ? caption : "Front elevation"}</span><span>{groupLetter} · {fmtRaw(group.h)} high</span></div>
@@ -737,7 +743,7 @@ function FaceEditor({ cutScope, group, groupLetter, stock, onChange, col, select
             onClick={() => choose(i)}>Open</button>)}
           <ElevationGuide group={group} layout={drawing} kind={guide.kind} column={guideCol} row={guideRow} />
         </div>
-        </div></div><div className="front-detail">{layout.preview ? <p>Dashed fronts need a different fit. <a href={`#fronts-${group.id}-precision`}>Review precision</a> to calculate cut sizes.</p> : active ? <>
+        </div></div><div className="front-detail">{layout.preview ? <p>Dashed fronts need a different fit. <a href={`#fronts-${group.id}-precision`}>Review precision</a> to calculate cut sizes.</p> : active?.exposed ? <p>Exposed box front · see Drawer boxes for its dimensions.</p> : active ? <>
           <div className="selected-front">{cabinetFaces.length > 1 ?
             <select aria-label={`Inspect face in cabinet ${detailCol+1}`} value={active.row} onChange={e=>choose(detailCol,Number(e.target.value))}>
               {cabinetFaces.map(face=><option key={face.id} value={face.row}>{faceLabel(face)}</option>)}
@@ -753,28 +759,33 @@ function FaceEditor({ cutScope, group, groupLetter, stock, onChange, col, select
         </div>
         {bay.kind === "drawers" && <>
           <CountInput guide="rows" label="Drawer count" value={bay.heights.length} max={20}
-            onChange={n => edit({ heights:Array.from({length:n},(_,i) => bay.heights[i] ?? null) })} />
+            onChange={n=>resizeRows(col,n)} />
           <DrawerSizing mode={bay.distribution} count={bay.heights.length} targets={bay.heights} fitted={geometry?.rows}
             fallback={Math.round(group.h*64/bay.heights.length)/64}
             onMode={(distribution,heights) => edit(distribution === "custom" ? {distribution,heights} : {distribution})}
             onTargets={heights => edit({heights})} />
+          <MeasuredFaces onPick={v=>choose(col,v)} bays={bays} col={col} row={editingRow} layout={layout} group={group} onChange={onChange}/>
+          {bay.distribution==="same" && geometry?.rows.some(h=>Math.abs(h-geometry.rows[0])>1e-8) && <p>Measured dimensions require different finished heights in this stack.</p>}
           {geometry?.extraBottom > 0 && <p>Extra bottom clearance: {fmtRaw(geometry.extraBottom)}.</p>}
           {geometry && bay.distribution !== "custom" && <p className="row-values">Finished heights, top to bottom<br/><b>{geometry.rows.map(fmtRaw).join(" · ")}</b></p>}
         </>}
       </div>
     </div>
+    </LayoutPanel>
+    {!boxOnly && boxEditor}
     {layout.faces?.length > 0 && <FrontSchedule cutScope={cutScope} layout={layout} copies={group.mult || 1} stock={stock} />}
   </section>;
 }
 
-function CabinetGroup({ cutScope, group, letter, onChange, onRemove, stock, backStock, fullBack, fullTop, theme }) {
+function CabinetGroup({ onSeparate, cutScope, group, letter, onChange, onRemove, stock, backStock, fullBack, fullTop, theme }) {
+  const {format:fmtRaw,units}=useShopUnits();
   const { qty = 1, mult = 1, drawer } = group;
   const [selectedBay, selectBay] = useState(() => group.fronts ? Math.max(0,baySettings(group).findIndex(b => b.kind === "drawers")) : 0);
   const guide = useDrawingGuide();
   const drawingRef = useRef(null);
   const assemblyRef = useRef(null);
   const col = Math.min(selectedBay, qty - 1);
-  const layout = frontLayout(group);
+  const layout = frontLayout(group,undefined,stock);
   const measured = measuredWidths(group);
   const width = cabinetWidthAt(group,col,layout,measured);
   const guideCol = Math.min(Number(guide.control?.dataset.column ?? col),qty-1);
@@ -816,7 +827,7 @@ function CabinetGroup({ cutScope, group, letter, onChange, onRemove, stock, back
         const value = group.cabinetWidths?.[i] ?? measured?.widths?.[i] ?? (!measured ? cabinetWidthAt(group,i,layout,measured) : null);
         return <div key={i} className="cabinet-width" data-guide="column" data-column={i} data-caption={`Cabinet ${i+1} width`}><div>{group.fronts ? <b>Cabinet {i+1}</b> : <button aria-pressed={col === i} onClick={() => selectBay(i)}>Cabinet {i+1}</button>}<label className="check"><input type="checkbox" checked={!fixed}
           aria-label={`Auto width for cabinet ${i+1}`} onChange={e => updateWidth(i,e.target.checked ? null : value ?? 1)} />Auto</label></div>
-          {fixed ? <FracInput fine label={`Cabinet ${i+1} width`} value={value} onChange={v => updateWidth(i,v)} /> :
+          {fixed ? <FracInput label={`Cabinet ${i+1} width`} value={value} onChange={v => updateWidth(i,v)} /> :
             <span>{value != null ? fmtRaw(value) : "—"}</span>}</div>;
       })}</div>{measured?.error && <p role="alert">{measured.error} {measured.balance !== undefined && (measured.balance === 0 ? "No width remains for the Auto cabinets." : `Measured widths are ${fmtRaw(Math.abs(measured.balance))} ${measured.balance>0 ? "short" : "over"}.`)}</p>}</div>}
   </div>;
@@ -824,7 +835,7 @@ function CabinetGroup({ cutScope, group, letter, onChange, onRemove, stock, back
     boxes.findIndex(b=>b?.heights) : guideCol;
   const cabinetImage = <CabinetReference isBP={theme.isBP} depth={group.d} spaceH={group.h}
     cabinetW={measured?.widths?.[boxCol] ?? width} drawerHeights={boxes[boxCol]?.heights} fontFam="var(--font-ui)"
-    fullTop={fullTop} fullBack={fullBack} boxDepth={drawer?.depth} guide={assembly ? guide.kind : undefined} guideRow={guideRow} />;
+    fullTop={fullTop} fullBack={fullBack} boxDepth={box?.length ?? drawer?.depth} guide={assembly ? guide.kind : undefined} guideRow={guideRow} />;
   let x = 0;
   const plainLayout = {faces:[],bays:Array.from({length:qty},(_,i)=>{
     const w = measured?.widths?.[i] ?? group.w/qty;
@@ -835,43 +846,64 @@ function CabinetGroup({ cutScope, group, letter, onChange, onRemove, stock, back
   const guideImage = assembly ? cabinetImage :
     <ElevationGuide mini group={group} layout={layout?.bays ? layout : plainLayout} kind={guide.kind}
       column={guideCol} row={guideRow} />;
+  const compact=cutScope==="boxes" && !!group.boxPlan;
+  const CabinetSetup=compact ? SetupDisclosure : Fragment;
   return <article className="cab-group" {...guide.events}>
     <DrawingLocator control={guide.control} reference={reference} caption={caption}>{guideImage}</DrawingLocator>
-    <div className="group-title"><h3 id={`group-${group.id}`} tabIndex={-1}>Group {letter}</h3><span>{qty * mult} cabinet{qty * mult === 1 ? "" : "s"} · {mult} opening{mult === 1 ? "" : "s"}</span></div>
+    <div className="group-title"><h3 id={`group-${group.id}`} tabIndex={-1}>Group {letter}</h3><span>{qty * mult} cabinet{qty * mult === 1 ? "" : "s"} · {mult} opening{mult === 1 ? "" : "s"}</span>
+      {cutScope==="all" && group.boxPlan && baySettings(group)[col]?.kind==="drawers" && <a href={`#boxes-${group.id}`}>View drawer box cuts</a>}</div>
+    <CabinetSetup {...(compact ? {className:"shop-disclosure case-setup",reveal:!!measured?.error} : {})}>
+    {compact && <summary>Cabinet dimensions &amp; copies <small>{fmtRaw(group.w)} overall</small></summary>}
     <div className={cutScope === "all" ? "group-grid" : "group-fields"}><div className="group-fields">
-      <div className="fields"><FracInput guide="width" label="Opening width" value={group.w} onChange={v => set("w",v)} min={1} />
+      <div className="fields"><FracInput guide="width" label={cutScope==="boxes" ? "Overall outside width" : "Opening width"} value={group.w} onChange={v => set("w",v)} min={1} />
         <FracInput guide="height" label="Height" value={group.h} onChange={v => set("h",v)} min={1} />
-        {cutScope === "all" && <FracInput guide="depth" label="Depth" value={group.d} onChange={v => set("d",v)} min={1} />}</div>
+        {["all","boxes"].includes(cutScope) && <FracInput guide="depth" label="Depth" value={group.d} onChange={v => set("d",v)} min={1} />}</div>
       {!group.fronts && counts}
     </div>{cutScope === "all" && <figure className="blueprint" ref={assemblyRef}>
       {guide.kind && !assembly && !layout?.bays ? guideImage : cabinetImage}<figcaption>{guide.kind && (assembly || !layout?.bays) ? caption : `Cabinet ${letter}${col+1} · ${fmtRaw(width)} wide`}</figcaption></figure>}</div>
     {cutScope === "all" && narrow >= 0 && <p role="alert">Cabinet {narrow+1} is too narrow for the cabinet stock.</p>}
     {group.fronts && counts}
-    {group.fronts && <FaceEditor guide={guide} caption={caption} guideCol={guideCol} guideRow={guideRow} drawingRef={drawingRef} layout={layout} cutScope={cutScope} group={group} groupLetter={letter} stock={stock} col={col} selectBay={selectBay} onChange={v => set("fronts",v)} />}
-    {cutScope === "all" && drawer && <section className="drawer-editor"><h4>Drawer boxes</h4>
+    </CabinetSetup>
+    {group.fronts && <FaceEditor resizeRows={(column,n)=>{
+      const bays=baySettings(group);
+      const current=bays[column];
+      const keep=(values,limit)=>Object.fromEntries(Object.entries(values ?? {}).filter(([i])=>Number(i)<limit));
+      bays[column]={...current,heights:Array.from({length:n},(_,i)=>current.heights[i] ?? null),
+        fixedHeights:keep(current.fixedHeights,n),seams:keep(current.seams,n-1)};
+      const plan=group.boxPlan, survey=plan?.bays?.[column];
+      onChange({...group,fronts:{...group.fronts,bays},...(survey && {boxPlan:{...plan,bays:{...plan.bays,[column]:{...survey,rows:keep(survey.rows,n)}}}})});
+    }} plan={box} onPlan={p=>set("boxPlan",p)} guide={guide} caption={caption} guideCol={guideCol} guideRow={guideRow} drawingRef={drawingRef} layout={layout} cutScope={cutScope} group={group} groupLetter={letter} stock={stock} col={col} selectBay={selectBay} onChange={v => set("fronts",v)} />}
+    {["all","boxes"].includes(cutScope) && drawer && !group.boxPlan && <section className="drawer-editor"><h4>Drawer boxes</h4>
 
       <p>{totalBoxes} in Group {letter} · shared construction settings</p>
       <div className="fields">{!group.fronts && <CountInput guide="boxRows" label="Drawers per cabinet" value={drawer.count} max={20} onChange={v => setDrawer("count",v)} />}
         <FracInput guide="boxDepth" label="Box depth" value={drawer.depth} onChange={v => setDrawer("depth",v)} />
+        <FracInput guide="thinStock" label="Drawer bottom stock (actual)" value={drawer.bottomStock ?? backStock} min={1/64} onChange={v => setDrawer("bottomStock",v)} />
         <FracInput guide="boxHeight" label={box?.count === 1 ? "Box side height" : "Average box side height"} value={drawer.height} onChange={v => setDrawer("height",v)} />
-        <FracInput guide="clearance" label="Slide clearance per side" fine value={drawer.clearance} onChange={v => setDrawer("clearance",v)} /></div>
+        <FracInput guide="clearance" label="Slide clearance per side" value={drawer.clearance} onChange={v => setDrawer("clearance",v)} /></div>
       {!group.fronts && <DrawerSizing boxes mode={drawer.distribution ?? "equal"} count={drawer.count}
         targets={drawer.targets} fitted={box?.heights} fallback={drawer.height}
         onMode={(distribution,targets) => set("drawer", { ...drawer, distribution, targets })}
         onTargets={targets => setDrawer("targets", targets)} />}
       {box?.heights && box.count > 1 && <p>Cabinet {col+1} box side heights, top to bottom · {box.heights.map(fmtRaw).join(" · ")}</p>}
-      <p>Butt joints · {fmtRaw(stock)} walls · {fmtRaw(backStock)} applied bottom. Check clearance against your slides.</p>
+      <p>Butt joints · {formatLength(stock,units)} walls · {formatLength(drawer.bottomStock ?? backStock,units)} applied bottom. Check clearance against your slides.</p>
       {boxError ? <p role="alert">{boxError.error}</p> : box && <b>Cabinet {col+1} outside box width {fmtRaw(box.width)}</b>}
     </section>}
-    <div className="group-actions">{!group.fronts && <button onClick={() => set("fronts",drawer ? { ...newFronts(), distribution:drawer.distribution ?? "equal", heights: Array.from({length:drawer.count}, (_,i) => drawer.distribution === "custom" ? drawer.targets?.[i] ?? drawer.height : null) } : newFronts())}>+ Add front layout</button>}{cutScope === "all" && <button onClick={() => set("drawer", drawer ? null : { count: group.fronts?.heights?.length ?? 1, distribution:"golden", height: 4, depth: Math.min(18, rd16(group.d - (fullBack ? backStock : stock))), clearance: 0.5 })}>{drawer ? "Remove drawers" : "+ Add drawer boxes"}</button>}
-    {group.fronts && <button onClick={() => set("fronts",null)}>Remove front layout</button>}
+    <div className="group-actions">{!group.fronts && <button onClick={() => set("fronts",drawer ? { ...newFronts(), distribution:drawer.distribution ?? "equal", heights: Array.from({length:drawer.count}, (_,i) => drawer.distribution === "custom" ? drawer.targets?.[i] ?? drawer.height : null) } : newFronts())}>+ Add front layout</button>}{cutScope === "all" && !group.boxPlan && (!group.fronts || drawer) && <button onClick={() => set("drawer", drawer ? null : { count: group.fronts?.heights?.length ?? 1, distribution:"golden", height: 4, depth: Math.min(18, rd16(group.d - (fullBack ? backStock : stock))), clearance: 0.5, bottomStock: 1/2 })}>{drawer ? "Remove drawers" : "+ Add drawer boxes"}</button>}
+    {["all","boxes"].includes(cutScope) && <button onClick={()=>{
+      if (!group.boxPlan) onChange({...group,fronts:group.fronts ?? newFronts(),boxPlan:boxDefaults(stock,drawer ? drawer.bottomStock ?? backStock : undefined)});
+      else if (window.confirm(`Remove the slide plan for Group ${letter}? This clears the measured openings, slide positions and box settings for every cabinet in the group.`))
+        set("boxPlan",null);
+    }}>{group.boxPlan ? "Remove slide plan" : "Plan boxes from slides"}</button>}
+    {group.mult>1 && <button onClick={onSeparate}>Separate one opening</button>}
+    {group.fronts && !group.boxPlan && <button onClick={() => set("fronts",null)}>Remove front layout</button>}
     {onRemove && <button onClick={onRemove}>Remove group</button>}</div>
   </article>;
 }
 
 // ─── Project persistence ───
 const STORAGE_KEY = "plycalc_projects";
-const CUT_SCOPES = { all: "Full project", drawers: "Drawer faces only", fronts: "Doors + drawer faces" };
+const CUT_SCOPES = { boxes:"Drawer boxes only", all: "Full project", drawers: "Drawer faces only", fronts: "Doors + drawer faces" };
 const DEFAULT_PROJECT = {
   cutScope: "all",
   name: "Untitled",
@@ -905,44 +937,65 @@ export default function PlywoodCalculator() {
   const [activeId, setActiveId] = useState(null); // null = unsaved new project
   const example = new URLSearchParams(window.location.search).get("example");
   const precisionExample = example === "precision";
-  const bothSides = example === "both-sides" || precisionExample;
+  const offcutExample = example === "offcuts";
+  const boxExample = example==="drawer-boxes";
+  const bothSides = boxExample || example === "both-sides" || precisionExample || offcutExample;
   const sketch = bothSides || example === "drawer-faces";
-  const [cutScope,setCutScope] = useState(bothSides ? "fronts" : "all");
+  const [cutScope,setCutScope] = useState(boxExample ? "boxes" : bothSides ? "fronts" : "all");
   const [projectName, setProjectName] = useState("Untitled");
   const [cabGroups, setCabGroups] = useState(() => sketch ? [{ ...DEFAULT_PROJECT.cabGroups[0],
+    ...(boxExample && {boxPlan:{...boxDefaults(),length:18}}),
     w: 59.875, h: 23.75, mult: 2, fronts: { ...newFronts(), gap: bothSides ? 1/16 : 1/8, ...(precisionExample && {band:"iron",increment:8}), door: "left", distribution:"golden", heights: [null, null, null] }
   }] : DEFAULT_PROJECT.cabGroups);
+  const [units,setUnits]=useState("in");
+  const fmtRaw=n=>shopLength(n,units);
   const [stockT, setStockT] = useState(45 / 64);
   const [backStockT, setBackStockT] = useState(1 / 4);
   const [kerf, setKerf] = useState(DEFAULT_KERF);
+  const [edgeTrim, setEdgeTrim] = useState(offcutExample ? 1/8 : 0);
   const [fullTop, setFullTop] = useState(false);
   const [fullBack, setFullBack] = useState(false);
   const [fullBackCov, setFullBackCov] = useState(false);
   const [stringerTopW, setStringerTopW] = useState(4);
   const [stringerBackW, setStringerBackW] = useState(4);
-  const [useScrap, setUseScrap] = useState(false);
-  const [scrapInventory, setScrapInventory] = useState([]);
-  const [page, setPage] = useState(bothSides && !location.hash.startsWith("#fronts-") ? "plan" : "setup");
+  const [useScrap, setUseScrap] = useState(offcutExample);
+  const [scrapInventory, setScrapInventory] = useState(() => offcutExample ? [43,47].map((h,i) =>
+    ({ id:i+1, thickness:45/64, w:48, h, label:`48″ × ${h}″ offcut`, source:"Manual" })) : []);
+  const [page, setPage] = useState(!boxExample && bothSides && !location.hash.startsWith("#fronts-") ? "plan" : "setup");
   const settingsGuide = useDrawingGuide();
   const settingsRef = useRef(null);
   const [isPrintMode, setIsPrintMode] = useState(false);
   const printRef = useRef(null);
 
+  // The browser can resolve the fragment before React mounts the drawer view.
+  useEffect(() => {
+    const id=window.location.hash.slice(1) || (boxExample ? "boxes-1" : "");
+    if (!/^(boxes|brackets)-\d+$/.test(id)) return;
+    const frame=requestAnimationFrame(()=>document.getElementById(id)?.scrollIntoView({block:"start"}));
+    return ()=>cancelAnimationFrame(frame);
+  }, [boxExample]);
+
   // Sync projects list to localStorage
   useEffect(() => { saveProjects(projects); }, [projects]);
 
   const getProjectState = () => ({
-    name: projectName, cutScope, cabGroups, stockT, backStockT, kerf,
+    name: projectName, units, cutScope, cabGroups, stockT, backStockT, kerf, edgeTrim,
     fullTop, fullBack, fullBackCov, stringerTopW, stringerBackW, useScrap, scrapInventory,
   });
 
   const applyProject = (proj) => {
+    setUnits(proj.units==="mm" ? "mm" : "in");
     setCutScope(Object.hasOwn(CUT_SCOPES,proj.cutScope) ? proj.cutScope : "all");
     setProjectName(proj.name || "Untitled");
-    setCabGroups(proj.cabGroups || DEFAULT_PROJECT.cabGroups);
+    const back = proj.backStockT ?? DEFAULT_PROJECT.backStockT;
+    // Freeze the old shared thickness before allowing the back to change.
+    setCabGroups((proj.cabGroups || DEFAULT_PROJECT.cabGroups).map(group=>
+      group.drawer && group.drawer.bottomStock == null
+        ? {...group, drawer:{...group.drawer, bottomStock:back}} : group));
     setStockT(proj.stockT ?? DEFAULT_PROJECT.stockT);
-    setBackStockT(proj.backStockT ?? DEFAULT_PROJECT.backStockT);
+    setBackStockT(back);
     setKerf(proj.kerf ?? DEFAULT_KERF);
+    setEdgeTrim(proj.edgeTrim ?? 0);
     setFullTop(proj.fullTop ?? false);
     setFullBack(proj.fullBack ?? false);
     setFullBackCov(proj.fullBackCov ?? false);
@@ -990,29 +1043,29 @@ export default function PlywoodCalculator() {
 
   const thickGroups = useMemo(() => {
     const g = {};
-    panels.forEach((p) => { const key = p.thickness.toFixed(4); if (!g[key]) g[key] = []; g[key].push(p); });
+    panels.forEach((p) => { const key = p.thickness.toFixed(9); if (!g[key]) g[key] = []; g[key].push(p); });
     return g;
   }, [panels]);
 
   const packedByThick = useMemo(() => {
     const result = {};
     for (const [thick, pnls] of Object.entries(thickGroups)) {
-      const scrap = useScrap ? scrapInventory.filter(piece => !piece.planned && (piece.thickness ?? stockT).toFixed(4) === thick) : [];
-      result[thick] = stripPack(pnls, SHEET_W, SHEET_H, kerf, scrap);
+      const scrap = useScrap ? scrapInventory.filter(piece => !piece.planned && (piece.thickness ?? stockT).toFixed(9) === thick) : [];
+      result[thick] = stripPack(pnls, SHEET_W, SHEET_H, kerf, scrap, edgeTrim);
     }
     return result;
-  }, [thickGroups, useScrap, scrapInventory, kerf, stockT]);
+  }, [thickGroups, useScrap, scrapInventory, kerf, edgeTrim, stockT]);
 
   const allSheets = useMemo(() => Object.entries(packedByThick).flatMap(([thick, sheets]) => (sheets || []).map((s) => ({ ...s, thickness: parseFloat(thick) }))), [packedByThick]);
   const failedStock = Object.keys(packedByThick).find(thick=>packedByThick[thick] === null);
   const packingError = failedStock !== undefined;
   const unplaced = packingError && thickGroups[failedStock].find(p =>
-    p.crossDim > SHEET_W || p.ripDim > SHEET_H || p.crossDim <= 0 || p.ripDim <= 0);
+    p.crossDim > SHEET_W - 2*edgeTrim || p.ripDim > SHEET_H - 2*edgeTrim || p.crossDim <= 0 || p.ripDim <= 0);
 
 
-  const mainSheets = allSheets.filter((s) => s.thickness === +stockT.toFixed(4) && !s.isScrap);
+  const mainSheets = allSheets.filter((s) => s.thickness === +stockT.toFixed(9) && !s.isScrap);
   const scrapSheets = allSheets.filter((s) => s.isScrap && s.panels.length);
-  const backSheets = allSheets.filter((s) => s.thickness !== +stockT.toFixed(4) && !s.isScrap);
+  const backSheets = allSheets.filter((s) => s.thickness !== +stockT.toFixed(9) && !s.isScrap);
 
   const allWaste = [...scrapSheets,...mainSheets,...backSheets].flatMap((sheet,si) => {
     const name = sheet.isScrap ? sheet.scrapLabel : `Sheet ${si-scrapSheets.length+1}`;
@@ -1045,31 +1098,41 @@ export default function PlywoodCalculator() {
     window.print();
   };
 
-  const invalidGroup = cabGroups.findIndex(group => {
-    const layout = frontLayout(group);
+  const groupErrors = cabGroups.map(group => {
+    const layout = frontLayout(group,undefined,stockT);
     const measured = measuredWidths(group);
-    if (measured?.error) return true;
-    if (cutScope !== "all") return Boolean(layout?.error);
-    return layout?.error || Array.from({length:group.qty || 1}, (_,i) =>
-      drawerBox(group,stockT,backStockT,fullBack,i,layout)?.error || cabinetWidthAt(group,i,layout,measured) <= 2*stockT).some(Boolean);
+    if (measured?.error || layout?.error) return measured?.error || layout.error;
+    if (["all","boxes"].includes(cutScope)) {
+      for (let col=0;col<(group.qty || 1);col++) {
+        const box=drawerBox(group,stockT,backStockT,fullBack,col,layout);
+        if (box?.error) return `Cabinet ${col+1} · ${box.error}`;
+        if (cutScope==="all" && cabinetWidthAt(group,col,layout,measured)<=2*stockT)
+          return `Cabinet ${col+1} needs room for both cabinet sides.`;
+      }
+    }
+    return null;
   });
+  const invalidGroup = groupErrors.findIndex(Boolean);
   const blockedGroup = cabGroups[invalidGroup];
-  const blockedFit = blockedGroup && frontLayout(blockedGroup)?.preview;
-  const isInset = backStockT >= 0.7;
+  const blockedFit = blockedGroup && frontLayout(blockedGroup,undefined,stockT)?.preview;
+  const back = fullBack ? defaultBackFit(backStockT) : "rails";
+  const isInset = back === "inset";
   const emptyCut = cutScope !== "all" && panels.length === 0;
   const sheetCount = mainSheets.length + backSheets.length;
-  const thickLabel = nominalSize;
-  const stockGuide = ["kerf","scrap"].includes(settingsGuide.kind);
+  const thickLabel = size => nominalSize(size, units);
+  const stockLabel = size => nominalThickness(size) === size ? thickLabel(size) :
+    `${thickLabel(size)} (${formatLength(size,units)})`;
+  const stockGuide = ["kerf","scrap","edgeTrim"].includes(settingsGuide.kind);
   const settingsImage = stockGuide ? <svg viewBox="0 0 150 65" role="img" aria-label={settingsGuide.control?.dataset.caption}>
     <rect x="5" y="8" width="140" height="49" fill="#dcd2bc" stroke="#495954"/>
-    <path d="M92 8v49" stroke="#182c34" strokeWidth="4"/>
-    {settingsGuide.kind === "kerf" ? <path d="M92 8v49" stroke="#a23b16" strokeWidth="4"/> :
+    {settingsGuide.kind !== "edgeTrim" && <path d="M92 8v49" stroke="#182c34" strokeWidth="4"/>}
+    {settingsGuide.kind === "edgeTrim" ? <rect x="8" y="11" width="134" height="43" fill="none" stroke="#a23b16" strokeWidth="5"/> : settingsGuide.kind === "kerf" ? <path d="M92 8v49" stroke="#a23b16" strokeWidth="4"/> :
       <rect x="95" y="9" width="49" height="47" fill="#e6b06e" stroke="#923916" strokeWidth="2"/>}
   </svg> : <CabinetReference isBP depth={cabGroups[0]?.d ?? 24} spaceH={cabGroups[0]?.h ?? 24}
     cabinetW={cabGroups[0] ? cabGroups[0].w/(cabGroups[0].qty || 1) : 24} fullTop={fullTop} fullBack={fullBack}
     fontFam="var(--font-ui)" guide={settingsGuide.kind} />;
   return (
-    <main className="workshop" ref={printRef}>
+    <UnitContext.Provider value={units}><main className="workshop" ref={printRef}>
       <style>{`
         @media print {
           body { background: #fff !important; }
@@ -1091,6 +1154,7 @@ export default function PlywoodCalculator() {
 
       <div className="workspace">
         <header className="mast"><div className="brand"><img src={`${import.meta.env.BASE_URL}icon-192.png`} width="36" height="36" alt="" /><strong>CutIt</strong><span>Plywood cut calculator</span></div>
+          <a className="planner-link no-print" href={import.meta.env.BASE_URL + "planner/"} target="_blank" rel="noopener">Cabinet planner <span aria-hidden="true">↗</span></a>
           <details className="project-menu no-print"><summary>Projects</summary><div>
             <label>Project name<input value={projectName} onChange={e => setProjectName(e.target.value)} /></label>
             <button onClick={handleSave}>{activeId ? "Save project" : "Save new project"}</button><button onClick={handleNew}>New project</button>
@@ -1100,8 +1164,8 @@ export default function PlywoodCalculator() {
           </div></details>
         </header>
         <div className="project-heading">{projectName && projectName !== "Untitled" && <h1>{projectName}</h1>}
-          <div className="project-toolbar"><div className="project-totals"><span><b>{totalCabinets}</b> {totalCabinets === 1 ? "cabinet" : "cabinets"}</span><span><b>{invalidGroup < 0 ? panels.length : "—"}</b> {cutScope === "all" ? "panels" : "faces"}</span><span><b>{invalidGroup < 0 && !packingError ? sheetCount : "—"}</b> {sheetCount === 1 ? "sheet" : "sheets"} to buy</span></div>
-        <div className="scope-bar no-print"><label>Parts to cut<select value={cutScope} onChange={e => setCutScope(e.target.value)}>
+          <div className="project-toolbar"><div className="project-totals"><span><b>{totalCabinets}</b> {totalCabinets === 1 ? "cabinet" : "cabinets"}</span><span><b>{invalidGroup < 0 ? panels.length : "—"}</b> {cutScope === "boxes" ? "box parts" : cutScope === "all" ? "panels" : "faces"}</span><span><b>{invalidGroup < 0 && !packingError ? sheetCount : "—"}</b> {sheetCount === 1 ? "sheet" : "sheets"} to buy</span></div>
+        <div className="scope-bar no-print"><label>Units<select value={units} onChange={e=>setUnits(e.target.value)}><option value="in">Inches</option><option value="mm">Millimeters</option></select></label><label>Parts to cut<select value={cutScope} onChange={e=>setCutScope(e.target.value)}>
           {Object.entries(CUT_SCOPES).map(([id,label]) => <option value={id} key={id}>{label}</option>)}</select></label></div></div></div>
         <nav className="page-nav no-print" aria-label="Project views">{[["setup","Cabinet setup"],["plan","Cut plan"],["materials","Materials"]].map(([id,label]) =>
           <button key={id} aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}>{label}</button>)}</nav>
@@ -1109,12 +1173,15 @@ export default function PlywoodCalculator() {
         <section className="no-print" hidden={page !== "setup"}>
           <div className="section-head"><h2>Cabinet groups</h2><button onClick={addGroup}>+ Add group</button></div>
           {cabGroups.map((group,index) => <CabinetGroup cutScope={cutScope} key={group.id} group={group} letter={String.fromCharCode(65+index)}
+            onSeparate={()=>setCabGroups(gs=>[...gs.map(g=>g.id===group.id ? {...g,mult:g.mult-1} : g),{...group,mult:1,id:Date.now()}])}
             onChange={g => updateGroup(group.id,g)} onRemove={cabGroups.length > 1 ? () => removeGroup(group.id) : null}
             stock={stockT} backStock={backStockT} fullBack={fullBack} fullTop={fullTop} theme={theme} />)}
           <details className="settings" {...settingsGuide.events}><summary>Project settings <span>Stock, kerf & construction</span></summary>
-          <div className="fields"><FracInput fine guide="stock" label="Cabinet stock (actual)" value={stockT} onChange={setStockT} />
-            <FracInput fine guide="thinStock" label="Back / drawer bottom stock" value={backStockT} onChange={setBackStockT} />
-            <FracInput fine guide="kerf" label="Saw kerf" value={kerf} onChange={setKerf} /></div>
+          <div className="fields"><FracInput guide="stock" label="Cabinet stock (actual)" value={stockT} onChange={setStockT} />
+            <FracInput guide="back" label="Cabinet back stock (actual)" value={backStockT} onChange={setBackStockT} />
+            <FracInput guide="kerf" label="Saw kerf" value={kerf} onChange={setKerf} />
+            <FracInput guide="edgeTrim" label="Squaring trim per edge" value={edgeTrim} onChange={setEdgeTrim} /></div>
+          <p>Enter the total removed from each edge of every sheet and offcut, including kerf. Use 0 for stock already square.</p>
           {/* Row 3: Toggles */}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "center", paddingTop: 14, borderTop: isPrintMode ? "1px solid #ddd" : "1px solid #1a3a5c" }}>
             <Toggle value={fullTop} onChange={setFullTop} guide="top" label="Full Top" theme={theme} />
@@ -1122,12 +1189,12 @@ export default function PlywoodCalculator() {
             {fullBack && (
               <>
                 <span style={{ fontSize: 11, color: isPrintMode ? "#888" : "#4a6a8a", fontFamily: fontFam }}>
-                  {fmtRaw(backStockT)} {backStockT >= 0.7 ? "(inset)" : "(outside)"}
+                  {formatLength(backStockT,units)} {isInset ? "(inset)" : "(outside)"}
                 </span>
                 <Toggle value={fullBackCov} onChange={setFullBackCov} guide="back" label="Full Coverage" theme={theme} />
                 {!fullBackCov && (
                   <span style={{ fontSize: 11, color: isPrintMode ? "#888" : "#4a6a8a", fontFamily: fontFam }}>
-                    back H: {fmtDim(rd16(cabGroups[0]?.h - kerf / 2))}
+                    back H: {fmtRaw(rd16(cabGroups[0]?.h - kerf / 2))}
                   </span>
                 )}
               </>
@@ -1141,32 +1208,33 @@ export default function PlywoodCalculator() {
               {!fullBack && <FracInput value={stringerBackW} onChange={setStringerBackW} guide="backRail" label="Back stringer width" theme={theme} min={1} max={12} />}
             </div>
           )}
-          {settingsGuide.kind && <figure className="settings-guide" ref={settingsRef}>{settingsImage}<figcaption role="status">{settingsGuide.control.dataset.caption}</figcaption></figure>}
+          {/* Keep the guide in flow so blur cannot move the next control mid-click. */}
+          <figure className="settings-guide" ref={settingsRef}>{settingsImage}<figcaption role="status">{settingsGuide.control?.dataset.caption ?? "Cabinet construction"}</figcaption></figure>
           <DrawingLocator control={settingsGuide.control} caption={settingsGuide.control?.dataset.caption} reference={settingsRef}>{settingsImage}</DrawingLocator>
           </details>
         </section>
         {invalidGroup >= 0 && page !== "setup" && <div>
-          <p role="alert">Group {String.fromCharCode(65+invalidGroup)} · {blockedFit ? "The chosen front precision cannot fit these dimensions." : "Check the cabinet dimensions to generate the plan and materials."}</p>
+          <p role="alert">Group {String.fromCharCode(65+invalidGroup)} · {groupErrors[invalidGroup]}</p>
           <button onClick={()=>{
             setPage("setup");
             requestAnimationFrame(()=>document.getElementById(blockedFit ? `fronts-${blockedGroup.id}-precision` : `group-${blockedGroup.id}`)?.focus());
           }}>{blockedFit ? "Review precision" : "Edit Group "+String.fromCharCode(65+invalidGroup)}</button>
         </div>}
         {invalidGroup < 0 && emptyCut && page !== "setup" && <section>
-          <p>No {cutScope === "drawers" ? "drawer faces" : "fronts"} in this layout yet.</p>
+          <p>No {cutScope === "boxes" ? "drawer boxes" : cutScope === "drawers" ? "drawer faces" : "fronts"} in this layout yet.</p>
           <button onClick={() => setPage("setup")}>Edit cabinet setup</button>
         </section>}
-        {invalidGroup < 0 && packingError && <p role="alert">{unplaced ? `${unplaced.label} (${fmtRaw(unplaced.crossDim)} × ${fmtRaw(unplaced.ripDim)})` : "The parts"} cannot fit the available stock in this grain direction.</p>}
+        {invalidGroup < 0 && packingError && <p role="alert">{unplaced ? `${unplaced.label} (${fmtRaw(unplaced.crossDim)} × ${fmtRaw(unplaced.ripDim)})` : "The parts"} cannot fit the available stock in this grain direction{edgeTrim > 0 && ` after removing ${fmtRaw(edgeTrim)} per edge`}.</p>}
         {invalidGroup < 0 && !packingError && !emptyCut && <>
         <section className={page === "materials" ? "view" : "view print-only"}>
         <section className="material-list"><div className="section-head"><h2>Sheets to buy</h2></div>
           {[...new Set(allSheets.filter(sheet=>!sheet.isScrap).map(sheet=>sheet.thickness))].map(thickness=>
-            <label key={thickness}><input type="checkbox"/><span><strong>{allSheets.filter(sheet=>!sheet.isScrap && sheet.thickness===thickness).length} ×</strong> {thickLabel(thickness)} plywood</span><small>4 × 8 ft</small></label>)}
+            <label key={thickness}><input type="checkbox"/><span><strong>{allSheets.filter(sheet=>!sheet.isScrap && sheet.thickness===thickness).length} ×</strong> {thickLabel(thickness)} plywood</span><small>{nominalThickness(thickness)!==thickness && `Actual ${formatLength(thickness,units)} · `}{units==="mm" ? "2438.4 × 1219.2 mm" : "4 × 8 ft"}</small></label>)}
           {sheetCount===0 && <p>All parts fit on saved scrap.</p>}
         </section>
 
         <div className="no-print">
-          <ScrapInventoryUI stockT={stockT} scrap={scrapInventory} setScrap={setScrapInventory} waste={allWaste} />
+          <ScrapInventoryUI key={units} materials={[...new Set(panels.map(p=>p.thickness))]} stockT={stockT} scrap={scrapInventory} setScrap={setScrapInventory} waste={allWaste} />
         </div>
 
         </section>
@@ -1175,11 +1243,11 @@ export default function PlywoodCalculator() {
         <div style={{ background: cardBg, borderRadius: 8, padding: "16px 20px", marginBottom: 28, border: isPrintMode ? "1px solid #ddd" : "1px solid #1a3a5c" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
             <div style={{ fontSize: 14, fontWeight: 600, color: headingColor, fontFamily: fontFam }}>Cabinet Reference</div>
-            <span style={{ fontSize: 11, color: isPrintMode ? "#888" : "#4a6a8a", fontFamily: fontFam }}>Pocket hole · Stock: {nominalSize(stockT)} ({fmtRaw(stockT)}){fullBack ? ` · Back: ${nominalSize(backStockT)} (${fmtRaw(backStockT)})${!isInset ? " (outside)" : " (inset)"}` : ""}</span>
+            <span style={{ fontSize: 11, color: isPrintMode ? "#888" : "#4a6a8a", fontFamily: fontFam }}>Pocket hole · Stock {stockLabel(stockT)}{fullBack ? ` · Back ${stockLabel(backStockT)}${!isInset ? " (outside)" : " (inset)"}` : ""}</span>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: cabGroups.length === 1 ? "1fr" : "1fr 1fr", gap: 12 }}>
             {cabGroups.flatMap((grp, gi) => {
-              const layout = frontLayout(grp);
+              const layout = frontLayout(grp,undefined,stockT);
               const measured = measuredWidths(grp);
               return Array.from({length:grp.qty || 1}, (_,col) => {
                 const gl = String.fromCharCode(65 + gi);
@@ -1187,14 +1255,14 @@ export default function PlywoodCalculator() {
                 const mult = grp.mult || 1;
                 const cabW = cabinetWidthAt(grp,col,layout,measured);
                 const tbW = cabW - 2 * stockT;
-                const boxD = fullBack && !isInset ? grp.d - backStockT : grp.d;
+                const { sideDepth: boxD, deckDepth } = cabinetDepths(grp.d, back, fullBack ? backStockT : stockT);
                 return (
                   <div key={`${grp.id}-${col}`} style={{ display: "flex", alignItems: "center", gap: 14, padding: "10px 12px", background: isPrintMode ? "#f8f8f8" : "#0a1525", borderRadius: 6, border: isPrintMode ? "1px solid #e0e0e0" : "1px solid #1a3a5c" }}>
                     <CabinetReference isBP={!isPrintMode} depth={grp.d} spaceH={grp.h} cabinetW={cabW} drawerHeights={drawerBox(grp,stockT,backStockT,fullBack,col,layout)?.heights} fontFam={fontFam} fullTop={fullTop} fullBack={fullBack} />
                     <div style={{ fontSize: 11, color: textColor, fontFamily: fontFam, lineHeight: 1.9 }}>
                       <div style={{ fontSize: 13, fontWeight: 700, color: headingColor, fontFamily: fontFam, marginBottom: 4 }}>Group {gl} · Cabinet {col+1} <span style={{ fontWeight: 400, fontSize: 11, color: isPrintMode ? "#888" : "#4a6a8a" }}>×{mult}</span> <span style={{ fontWeight: 400, fontSize: 11, color: isPrintMode ? "#888" : "#4a6a8a" }}>({fd(cabW)} ea)</span></div>
                       <div><span style={{ color: isPrintMode ? "#2a6db5" : "#6ab0ff" }}>Side</span> {fd(boxD)} × {fd(grp.h)}</div>
-                      <div><span style={{ color: isPrintMode ? "#2d8a48" : "#70d88c" }}>{fullTop ? "Top/Bot" : "Bot"}</span> {fd(tbW)} × {fd(fullBack ? grp.d - backStockT : grp.d)}</div>
+                      <div><span style={{ color: isPrintMode ? "#2d8a48" : "#70d88c" }}>{fullTop ? "Top/Bot" : "Bot"}</span> {fd(tbW)} × {fd(deckDepth)}</div>
                       {!fullTop && <div><span style={{ color: isPrintMode ? "#7050a0" : "#c090f0" }}>Top Str</span> {fd(tbW)} × {fd(stringerTopW)} ×2</div>}
                       {fullBack && <div><span style={{ color: isPrintMode ? "#9a7520" : "#e0c060" }}>Back</span> {fd(isInset ? tbW : cabW)} × {fd(fullBackCov ? grp.h : rd16(grp.h - kerf / 2))}</div>}
                       {!fullBack && <div><span style={{ color: isPrintMode ? "#7050a0" : "#c090f0" }}>Back Str</span> {fd(tbW)} × {fd(stringerBackW)} ×2</div>}
@@ -1224,7 +1292,7 @@ export default function PlywoodCalculator() {
           <div className="plan-section">
             <h3>{thickLabel(stockT)} plywood</h3>
             <p className="plan-context">
-              Assumes square reference edges and a measured {fmtRaw(kerf)} saw kerf. {panels.some(p => p.type === "face") ? "Face widths run along the sheet grain." : "Cabinet widths include the two case sides."}
+              {edgeTrim ? "Square each sheet before cutting parts." : "Assumes square reference edges."} Saw kerf {fmtRaw(kerf)}. {panels.some(p => p.type === "face") ? "Face widths run along the sheet grain." : "Cabinet widths include the two case sides."}
             </p>
             {mainSheets.map((sheet, i) => (
               <SheetSteps key={i} sheet={sheet} sheetNum={i + 1} scale={scale} theme={theme} />
@@ -1235,20 +1303,25 @@ export default function PlywoodCalculator() {
         {backSheets.length > 0 && (
           <div className="print-section-break" style={{ marginBottom: 32 }}>
             <h2 style={{ fontSize: 16, fontWeight: 600, color: headingColor, fontFamily: fontFam, marginBottom: 4 }}>
-              {thickLabel(backSheets[0]?.thickness)} Plywood — Thin stock
+              Additional plywood
             </h2>
-            <p style={{ fontSize: 12, color: isPrintMode ? "#888" : "#4a6a8a", fontFamily: fontFam, marginBottom: 14 }}>Stock for cabinet backs and applied drawer bottoms.</p>
+            <p style={{ fontSize: 12, color: isPrintMode ? "#888" : "#4a6a8a", fontFamily: fontFam, marginBottom: 14 }}>Cut each sheet from the thickness shown.</p>
             {backSheets.map((sheet, i) => (
               <SheetSteps key={i} sheet={sheet} sheetNum={mainSheets.length + i + 1} scale={scale} theme={theme} />
             ))}
           </div>
         )}
 
-        {cabGroups.map((group,i) => group.fronts && facesToCut(frontLayout(group),cutScope).length > 0 && <section key={group.id}>
+        {cabGroups.map((group,i) => group.fronts && facesToCut(frontLayout(group,undefined,stockT),cutScope).length > 0 && <section key={group.id}>
           <h3>Group {String.fromCharCode(65+i)} · Fronts</h3>
           {!!group.fronts.increment && <div><p>Front cut precision · 1/{group.fronts.increment}″ · {fitLabel(group.fronts.fitPolicy,group.fronts.increment)}</p>
-            <PrecisionNotes group={group} layout={frontLayout(group)} format={fmtRaw}/></div>}
-          <FrontSchedule cutScope={cutScope} layout={frontLayout(group)} copies={group.mult || 1} stock={stockT} /></section>)}
+            <PrecisionNotes group={group} layout={frontLayout(group,undefined,stockT)} format={fmtRaw}/></div>}
+          <FrontSchedule cutScope={cutScope} layout={frontLayout(group,undefined,stockT)} copies={group.mult || 1} stock={stockT} /></section>)}
+        {["all","boxes"].includes(cutScope) && cabGroups.flatMap((g,gi)=>g.boxPlan ? Array.from({length:g.qty},(_,col)=>{
+          const box=drawerBox(g,stockT,backStockT,fullBack,col,frontLayout(g,undefined,stockT));
+          const ids=Array.from({length:g.mult ?? 1},(_,i)=>String.fromCharCode(65+gi)+(i*g.qty+col+1));
+          return <BoxSchedule key={g.id+"-"+col} plan={box} title={ids.join(" / ")+" · Slide installation heights"}/>;
+        }) : [])}
         {/* Cut List */}
         <div className="no-print cut-list">
           <h2>Cut list</h2>
@@ -1280,6 +1353,6 @@ export default function PlywoodCalculator() {
       <div className="app-version no-print">
         CutIt v{APP_VERSION}
       </div>
-    </main>
+    </main></UnitContext.Provider>
   );
 }

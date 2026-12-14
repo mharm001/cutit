@@ -17,7 +17,7 @@ test("adjacent blanks trade 1/32 inch and fill the same opening",()=>{
 });
 
 test("both fit policies minimize squared row error against exhaustive positive two-row allocations",()=>{
-  for (const inc of [8,16]) for(let a=1;a<=20;a++) for(let b=1;b<=20;b++) for (const mode of ["gaps","clearance"]) {
+  for (const inc of [8,16,32,64]) for(let a=1;a<=20;a++) for(let b=1;b<=20;b++) for (const mode of ["gaps","clearance"]) {
     const step=64/inc;
     const budget=mode==="gaps"?a+b:Math.floor((a+b)/step)*step;
     let best=Infinity;

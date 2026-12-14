@@ -27,7 +27,16 @@ function audit(parts,sheets) {
       assert.equal(x,strip.usedLen);
       assert.ok(x<=s.run);
     }
-    for (const o of s.offcuts) saved+=o.w*o.h;
+    for (const o of s.offcuts) {
+      saved+=o.w*o.h;
+      const [w,h]=s.crossFirst?[s.maxH,s.maxW]:[s.maxW,s.maxH];
+      assert.ok(o.x>=0 && o.y>=0 && o.x+o.w<=w+1e-8 && o.y+o.h<=h+1e-8);
+      for (const p of s.panels) {
+        const [x,y,pw,ph]=s.crossFirst?[p.y,p.x,p.h,p.w]:[p.x,p.y,p.w,p.h];
+        const space=s.kerf-1e-8;
+        assert.ok(o.x>=x+pw+space || o.y>=y+ph+space || o.x+o.w+space<=x || o.y+o.h+space<=y);
+      }
+    }
     assert.equal(cuts,s.cuts);
     assert.equal(y,s.usedH);
     assert.ok(s.bladeLoss>=0);
@@ -84,4 +93,18 @@ test("a crosscut-first solution can tile one sheet at the theoretical cut minimu
   assert.equal(sheet.cuts,parts.length-1);
   assert.equal(sheet.partArea,96*48);
   audit(parts,[sheet]);
+});
+
+test("squaring trim reserves both edges on each axis and keeps separation kerfs", () => {
+  const parts = [part(23.6875,42.5,0),part(23.6875,42.5,1)];
+  const scrap = [{id:1,w:48,h:43}];
+  const [sheet] = stripPack(parts,96,48,1/8,scrap,1/4);
+  assert.equal(sheet.scrapId,1);
+  assert.equal(sheet.cuts,5); // Four edges and the shared cut between the parts.
+  assert.equal(sheet.offcuts.length,0);
+  assert.equal(sheet.partArea + sheet.bladeLoss,47.5 * 42.5);
+  const tooWide = [part(47.5 + 1/64,42.5,0)];
+  assert.equal(stripPack(tooWide,48,43,1/8,scrap,1/4),null);
+  assert.equal(stripPack(tooWide,96,48,1/8,scrap,1/4)[0].isScrap,undefined);
+  assert.equal(stripPack([part(95.5,47.5,0)],96,48,1/8,[],1/4)[0].cuts,4);
 });

@@ -4,6 +4,9 @@ const group = { w: 60, h: 24, d: 24, qty: 3 };
 assert.equal(drawerBox(group, 0.75, 0.25, false), null);
 group.drawer = { clearance: 0.5, count: 2, depth: 18, height: 4 };
 const box = drawerBox(group, 0.75, 0.25, false);
+const ownBottom = {...group,drawer:{...group.drawer,bottomStock:31/64,depth:23.75}};
+assert.equal(drawerBox(ownBottom,.75,.25,true).rows[0][4][3],31/64);
+assert.match(drawerBox(ownBottom,.75,.5,true).error,/clear the cabinet back/);
 assert.deepEqual(box.rows[0], [["L",4,18,0.75],["R",4,18,0.75],["F",4,16,0.75],["B",4,16,0.75],["Base",17.5,18,0.25]]);
 for (const patch of [{ count: 6 }, { depth: 24 }, { clearance: 12 }]) {
   assert.ok(drawerBox({ ...group, drawer: { ...group.drawer, ...patch } }, 0.75, 0.25, true).error);

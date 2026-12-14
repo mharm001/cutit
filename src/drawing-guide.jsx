@@ -8,7 +8,8 @@ export function useDrawingGuide() {
     setControl(field && event.currentTarget.contains(field) ? field : null);
   }
   const events = {
-    onFocusCapture:select, onClickCapture:select, onChangeCapture:select,
+    // A capture-phase render can reset a native checkbox before WebKit fires change.
+    onFocusCapture:select, onClick:select, onChangeCapture:select,
     onBlurCapture:event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setControl(null);
     },

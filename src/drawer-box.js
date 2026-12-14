@@ -1,9 +1,13 @@
+import {planBoxes} from "./box-planner.js";
 import { rowWeights, divideByWeight, frontLayout, fitHeights, cabinetWidthAt, measuredWidths } from "./front-layout.js";
 
 // Butt-jointed box with full-length sides and an applied bottom.
-export function drawerBox(group, stock, bottomStock, fullBack, col = 0, layout = frontLayout(group)) {
+export function drawerBox(group, stock, backStock, fullBack, col = 0, layout = frontLayout(group,undefined,stock)) {
+  if (group.boxPlan) return planBoxes(group,stock,backStock,fullBack,col,layout);
   const drawer = group.drawer;
   if (!drawer) return null;
+  // Older simple boxes shared one thickness with the cabinet back.
+  const bottomStock = drawer.bottomStock ?? backStock;
   if (layout?.error) return { error: layout.error };
   const bay = layout?.bays[col];
   if (bay && bay.kind !== "drawers") return null;
@@ -18,7 +22,7 @@ export function drawerBox(group, stock, bottomStock, fullBack, col = 0, layout =
       || !Number.isInteger(count) || count < 1 || count > 20 || drawer.clearance < 0
       || Math.min(stock, bottomStock, endWidth, depth, height) <= 0)
     return { error: "Check box dimensions, stock thickness, and drawer count." };
-  if (depth > group.d - (fullBack ? bottomStock : stock))
+  if (depth > group.d - (fullBack ? backStock : stock))
     return { error: "Shorten the drawer depth to clear the cabinet back." };
   const standaloneCustom = !bay && drawer.distribution === "custom";
   if (!standaloneCustom && count * (height + bottomStock) > group.h - 2 * stock)

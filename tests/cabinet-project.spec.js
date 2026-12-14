@@ -138,6 +138,8 @@ test("a built 30-inch cabinet produces a drawer box with slide clearance, butt j
   await page.getByText(/Project settings.*Stock, kerf & construction/).click();
   await measure(page, "Cabinet stock (actual)", 0, "3/4");
   await button(page, "+ Add drawer boxes").click();
+  await expect(page.getByLabel("Drawer bottom stock (actual) fraction")).toHaveValue("32");
+  await measure(page,"Drawer bottom stock (actual)",0,"31/64");
   await expect(page.getByText('Cabinet 1 outside box width 27-1/2"')).toBeVisible();
   await button(page, "Cut plan").click();
   // 30 − two ¾ sides − two ½ slides = 27½ outside. Butt-jointed ends lose another 1½.
@@ -146,7 +148,9 @@ test("a built 30-inch cabinet produces a drawer box with slide clearance, butt j
     await expect(page.getByText('A1-D1-' + part + ' — ' + size, { exact: true })).toBeVisible();
   }
   await button(page, "Materials").click();
-  await expect(page.getByRole("checkbox", { name: /^1 × 1\/4" plywood/ })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /^1 × 1\/2" plywood.*Actual 31\/64"/ })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /3\/4" plywood.*Actual 3\/4"/ })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: /^1 × 1\/4" plywood/ })).toHaveCount(0);
   await expect(page.getByRole("checkbox", { name: /^1 × 3\/4" plywood/ })).toBeVisible();
 });
 
@@ -269,7 +273,7 @@ test("an inset full back has its own space behind the cabinet top and bottom", a
   await page.getByLabel("Cabinets per opening", { exact: true }).fill("1");
   await page.getByText(/Project settings.*Stock, kerf & construction/).click();
   await measure(page, "Cabinet stock (actual)", 0, "3/4");
-  await measure(page, "Back / drawer bottom stock", 0, "3/4");
+  await measure(page, "Cabinet back stock (actual)", 0, "3/4");
   await page.getByRole("checkbox", { name: "Full Top", exact: true }).check();
   await page.getByRole("checkbox", { name: "Full Back", exact: true }).check();
   await page.getByRole("checkbox", { name: "Full Coverage", exact: true }).check();
@@ -343,4 +347,41 @@ test("typing a multi-digit count preserves a cabinet's custom settings across in
   await count.press("Tab");
   await picker.selectOption("10");
   await expect(page.getByLabel("Front type")).toHaveValue("door");
+});
+
+test("square two on-hand offcuts and cut both sets of fronts without buying a sheet", async ({page}) => {
+  await page.goto("./?example=offcuts");
+  for (const [trim, usable] of [["1/8",["47-3/4","42-3/4","46-3/4"]],["1/4",["47-1/2","42-1/2","46-1/2"]]]) {
+    await button(page,"Cabinet setup").click();
+    const field = page.getByLabel("Squaring trim per edge fraction");
+    if (!await field.isVisible()) await page.getByText(/Project settings.*Stock, kerf & construction/).click();
+    await field.selectOption({label:trim});
+    await button(page,"Materials").click();
+    await expect(page.getByText("All parts fit on saved scrap.")).toBeVisible();
+    await button(page,"Cut plan").click();
+    const sheets = page.locator("article.print-sheet:visible");
+    await expect(sheets).toHaveCount(2);
+    for (const [i, height] of usable.slice(1).entries()) {
+      await expect(sheets.nth(i).getByText("Step 1 · Square all four edges")).toBeVisible();
+      await expect(sheets.nth(i).getByText(`4 cuts · Remove ${trim}" per edge, including kerf.`)).toBeVisible();
+      await expect(sheets.nth(i).getByText(`Keep ${usable[0]}" × ${height}"`,{exact:true})).toBeVisible();
+    }
+  }
+});
+
+test("measured stringers keep each 64th through the sheet plan and printed checklist", async ({ page }) => {
+  await page.goto("./");
+  await page.getByText(/Project settings.*Stock, kerf & construction/).click();
+  await measure(page, "Top stringer width", 3, "5/64");
+  await measure(page, "Back stringer width", 4, "7/64");
+  await button(page, "Cut plan").click();
+  await expect(page.getByText('A1-TSF — 18-19/32" × 3-5/64"', {exact:true})).toBeVisible();
+  await expect(page.getByText('A1-BST — 18-19/32" × 4-7/64"', {exact:true})).toBeVisible();
+  await page.evaluate(() => { window.print = () => window.dispatchEvent(new Event("beforeprint")); });
+  await button(page, "Print checklist").click();
+  await page.emulateMedia({media:"print"});
+  const sheet=page.getByRole("region",{name:"Shop cutting checklist"});
+  for (const [id,size] of [["A1-TSB",'3-5/64"'],["A1-BSB",'4-7/64"']]) {
+    await expect(sheet.getByRole("row").filter({has:page.getByRole("rowheader",{name:id})})).toContainText(size);
+  }
 });

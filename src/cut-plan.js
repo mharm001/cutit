@@ -2,26 +2,27 @@
 // Turning the cutting diagram turns the stock and every part together.
 const EPS = 1e-8;
 const tail = (capacity, used, kerf) => Math.max(0, capacity - used - kerf);
-const passes = (count, used, capacity) => count - Number(Math.abs(used - capacity) < EPS);
+export const passes = (count, used, capacity) => count - Number(Math.abs(used - capacity) < EPS);
 
 function finish(sheet, kerf, trim) {
   const { strips, maxW, maxH, usedH, crossFirst } = sheet;
   const run = trim ? Math.max(...strips.map(strip => strip.usedLen)) : maxW;
   const offcuts = [];
   let savedArea = 0;
-  function offcut(w, h, source) {
+  function offcut(x, y, w, h, source) {
     if (w <= EPS || h <= EPS) return;
     savedArea += w * h;
-    offcuts.push({ w: crossFirst ? h : w, h: crossFirst ? w : h, source });
+    // Like the finished sizes, positions follow the grain from the trimmed corner.
+    offcuts.push(crossFirst ? {x:y, y:x, w:h, h:w, source} : {x,y,w,h,source});
   }
-  offcut(tail(maxW,run,kerf), maxH, "first trim");
-  offcut(run, tail(maxH,usedH,kerf), "after strips");
-  let cuts = Number(trim) + passes(strips.length,usedH,maxH);
+  offcut(run+kerf, 0, tail(maxW,run,kerf), maxH, "first trim");
+  offcut(0, usedH+kerf, run, tail(maxH,usedH,kerf), "after strips");
+  let cuts = (sheet.edgeTrim ? 4 : 0) + Number(trim) + passes(strips.length,usedH,maxH);
   let partArea = 0;
   const panels = [];
   for (const [i,strip] of strips.entries()) {
     cuts += passes(strip.panels.length,strip.usedLen,run);
-    offcut(tail(run,strip.usedLen,kerf),strip.ripDim,`strip ${i+1} end`);
+    offcut(strip.usedLen+kerf,strip.y,tail(run,strip.usedLen,kerf),strip.ripDim,`strip ${i+1} end`);
     for (const p of strip.panels) {
       partArea += p.crossDim * p.ripDim;
       panels.push({ ...p, x:p.stripX, y:strip.y, w:p.crossDim, h:p.ripDim });
@@ -37,7 +38,7 @@ function score(sheets) {
   for (const s of sheets) {
     bought += Number(!s.isScrap);
     cuts += s.cuts;
-    stock += s.maxW*s.maxH;
+    stock += s.rawW*s.rawH;
     loss += s.bladeLoss;
     for (const o of s.offcuts) largest=Math.max(largest,o.w*o.h);
   }
@@ -51,9 +52,12 @@ function better(a,b) {
   return false;
 }
 
-function packOrder(parts, stockW, stockH, kerf, scraps, crossFirst) {
+function packOrder(parts, stockW, stockH, kerf, scraps, crossFirst, edgeTrim) {
   function stock(w,h,extra) {
-    return { maxW:crossFirst?h:w, maxH:crossFirst?w:h, crossFirst, usedH:0, strips:[], ...extra };
+    const usableW = w - 2 * edgeTrim;
+    const usableH = h - 2 * edgeTrim;
+    return { rawW:w, rawH:h, edgeTrim, maxW:crossFirst?usableH:usableW, maxH:crossFirst?usableW:usableH,
+      crossFirst, usedH:0, strips:[], ...extra };
   }
   const sheets=scraps.map(s=>stock(s.w,s.h,{isScrap:true,scrapId:s.id,scrapLabel:s.label}));
   const byWidth=new Map();
@@ -100,8 +104,9 @@ function packOrder(parts, stockW, stockH, kerf, scraps, crossFirst) {
   });
 }
 
-export function stripPack(panels, stockW, stockH, kerf, scraps=[]) {
+export function stripPack(panels, stockW, stockH, kerf, scraps=[], edgeTrim=0) {
   let best=null, bestScore=null;
+  if (!Number.isFinite(edgeTrim) || edgeTrim < 0) return null;
   if (panels.some(p=>!(p.ripDim>0 && p.crossDim>0))) return null;
   for (const crossFirst of [false,true]) {
     const parts=crossFirst ? panels.map(p=>({...p,ripDim:p.crossDim,crossDim:p.ripDim})) : [...panels];
@@ -113,7 +118,7 @@ export function stripPack(panels, stockW, stockH, kerf, scraps=[]) {
       parts.sort(compare);
       // Using a scrap may fragment a job that already fits on one new sheet.
       for (const inventory of scraps.length ? [scraps,[]] : [scraps]) {
-        const plan = packOrder(parts,stockW,stockH,kerf,inventory,crossFirst);
+        const plan = packOrder(parts,stockW,stockH,kerf,inventory,crossFirst,edgeTrim);
         if (!plan) continue;
         const rank = score(plan);
         if (!bestScore || better(rank,bestScore)) {

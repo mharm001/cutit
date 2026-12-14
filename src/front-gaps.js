@@ -9,7 +9,7 @@ export function frontGaps({w,h}, {bays,faces}) {
     group.lines.push(line);
   }
   const stacks=bays.map(()=>[]);
-  faces.forEach(face=>stacks[face.col].push(face));
+  faces.filter(face=>!face.exposed).forEach(face=>stacks[face.col].push(face));
   const bottomSizes=new Set(stacks.filter(stack=>stack.length).map(stack=>{
     const last=stack.at(-1);
     return h-last.y-last.h;
