@@ -1794,6 +1794,10 @@ test("zoom keeps the side cutaway under the pointer", async ({ page }) => {
 test("Review picks the visible board, pulls it out and follows its cut ID into a filtered Shop", async ({
   page,
 }) => {
+  test.slow(
+    !!process.env.CI,
+    "Allow time for software WebGL across the full 3D walkthrough on CI",
+  );
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("./#shop");
   await page.locator("#cutScope").selectOption("drawers");
